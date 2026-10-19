@@ -1,0 +1,36 @@
+# 复制为 config.yaml 并填入真实密钥(config.yaml 已被 .gitignore 排除)
+
+provider:
+  api_url: https://share.proxy.qg.net/get
+  key: ""            # 青果按量提取 key
+  # 上游代理认证方式(二选一):
+  #   账密认证:填下面两项
+  #   白名单认证:留空,并把本机公网 IP 加入青果后台白名单
+  auth_user: ""
+  auth_pass: ""
+  num: 5
+  interval: 30s
+  area: ""
+  isp: 0
+
+pool:
+  min_available: 3
+  expire_margin: 30s
+
+checker:
+  enabled: true
+  interval: 30s
+  timeout: 5s
+  url: https://www.baidu.com
+  fail_threshold: 3
+  concurrency: 8
+
+server:
+  proxy_addr: ":8080"
+  admin_addr: "127.0.0.1:8081"
+
+database:
+  path: data/proxy.db
+
+log:
+  level: info

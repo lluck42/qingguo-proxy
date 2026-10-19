@@ -1,0 +1,90 @@
+# https-proxy — HTTPS 代理池网关
+
+单二进制 Go 服务:定时从青果代理(按量提取)拉取短效代理 IP,维护带有效期的 IP 池(SQLite 持久化 + 主动拨测剔除),对外提供标准 HTTP 正向代理。客户端只需设置 `HTTPS_PROXY` 指向网关,出口流量自动经池内代理轮询转发。
+
+```
+客户端 ──CONNECT/HTTP──▶ 网关(:8080)──轮询选择──▶ 池内上游代理(青果IP) ──▶ 目标站点
+                          ▲   │
+             /stats(:8081)│   ▼
+                        SQLite(有效期/统计) + 拨测(定时经代理访问测试URL)
+```
+
+## 快速开始
+
+```bash
+# 1. 把青果 key(和账密,如启用)写进 config.yaml
+#    provider:
+#      key: "你的青果key"
+#      auth_user: ""     # 账密模式才填;白名单模式留空
+#      auth_pass: ""
+
+# 2. 启动
+go run ./cmd/gateway -config config.yaml
+
+# 3. 使用
+curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代理
+```
+
+> **上游认证二选一**:
+> - **白名单模式**(默认):把网关所在机器的公网 IP 加入青果后台白名单;
+> - **账密模式**:在青果后台开启账密认证,把账号密码填到 `provider.auth_user/auth_pass`,网关连上游时自动带 `Proxy-Authorization`。
+>
+> 密钥写在 config.yaml 即可(该文件已在 .gitignore 中,不会被提交);环境变量 `QGNET_KEY` 仍可作为可选覆盖。模板见 `config.example.yaml`。
+
+## 工作机制
+
+| 组件 | 职责 |
+|---|---|
+| provider | 调青果 `/get` API 提取 IP;`deadline`(北京时间)转 UTC;识别限频/配额/key 失效等错误码 |
+| pool | 内存池为权威状态:轮询选择(固定顺序保证均匀)、过期清扫(每10s,留 30s 余量)、低水位补拉(仍受提取间隔节流)、失败熔断/恢复 |
+| store | GORM + SQLite(glebarez 纯 Go 驱动,免 CGO);重启恢复可用 IP,累计成功率统计 |
+| checker | 定时经每个代理 GET 测试 URL,连续失败达阈值剔除,恢复成功自动回池 |
+| server | CONNECT 隧道手写实现(Hijack + 双向透传);普通 HTTP 经 `http.Transport` 转发(按 上游×目标host 复用连接);失败自动换下一个上游重试一次 |
+
+### 生命周期
+
+```
+提取(30s定时+低水位补拉) ──▶ available ──deadline到──▶ expired(剔除)
+                                │  ▲
+                        连续失败≥3│  │拨测/使用成功
+                                ▼  │
+                              dead ──→ 代理商重新分配(deadline更新)─→ available
+```
+
+## 配置说明(config.yaml)
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `provider.key` | - | 青果 key;写入 config.yaml 即可,环境变量 `QGNET_KEY` 可选覆盖 |
+| `provider.auth_user` / `auth_pass` | "" | 上游代理账密认证(青果"账密模式");白名单模式留空 |
+| `provider.num` | 5 | 每次提取个数 |
+| `provider.interval` | 30s | 提取间隔;须满足 60次/分钟 API 限制与套餐每分钟配额 |
+| `pool.min_available` | 3 | 可用数低于此值触发补拉 |
+| `pool.expire_margin` | 30s | 距 deadline 不足此值不再分配新请求 |
+| `checker.*` | - | 拨测开关/间隔/超时/URL/失败阈值/并发 |
+| `server.proxy_addr` | :8080 | 正向代理监听 |
+| `server.admin_addr` | 127.0.0.1:8081 | 状态接口,仅本机 |
+| `database.path` | data/proxy.db | SQLite 路径 |
+
+## 管理接口
+
+```bash
+curl http://127.0.0.1:8081/stats   # {"available_now":N,"unexpired":{"available":N,"dead":M}}
+curl http://127.0.0.1:8081/pool    # 每个IP的出口IP/地区/剩余有效期/成功率
+```
+
+## 构建与测试
+
+```bash
+go build -o bin/gateway.exe ./cmd/gateway
+go test ./...
+```
+
+- 单测覆盖:青果 JSON/时区解析、错误码分类、轮询均匀性、过期/熔断/恢复状态机、CONNECT 隧道与 HTTP 转发全链路(内置假上游代理 + 假青果 API)。
+- 时区:内嵌 `time/tzdata`,Windows 无系统时区库也能正确解析北京时间。
+
+## 注意事项
+
+- 网关本身无鉴权,`proxy_addr` 不要直接暴露公网;跨机器使用请配防火墙或前置鉴权。
+- 青果返回的 `server` 字段才是代理地址,`proxy_ip` 是真实出口 IP(已按此存储)。
+- 每分钟提取配额用尽时(`EXTRACT_LIMIT_EXCEEDED`)自动退避到下一分钟边界。

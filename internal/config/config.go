@@ -1,0 +1,132 @@
+// Package config 加载并校验网关的 YAML 配置。
+package config
+
+import (
+	"fmt"
+	"os"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Config struct {
+	Provider Provider `yaml:"provider"`
+	Pool     Pool     `yaml:"pool"`
+	Checker  Checker  `yaml:"checker"`
+	Server   Server   `yaml:"server"`
+	Database Database `yaml:"database"`
+	Log      Log      `yaml:"log"`
+}
+
+type Provider struct {
+	APIURL   string        `yaml:"api_url"`
+	Key      string        `yaml:"key"`
+	AuthUser string        `yaml:"auth_user"` // 上游代理账密认证(青果"账密模式");白名单模式留空
+	AuthPass string        `yaml:"auth_pass"`
+	Num      int           `yaml:"num"`      // 每次提取个数
+	Interval time.Duration `yaml:"interval"` // 提取间隔
+	Area     string        `yaml:"area"`
+	ISP      int           `yaml:"isp"`
+}
+
+type Pool struct {
+	MinAvailable int           `yaml:"min_available"` // 可用数低于此值立即触发补拉
+	ExpireMargin time.Duration `yaml:"expire_margin"` // 距 deadline 不足此值视为过期
+}
+
+type Checker struct {
+	Enabled       bool          `yaml:"enabled"`
+	Interval      time.Duration `yaml:"interval"`
+	Timeout       time.Duration `yaml:"timeout"`
+	URL           string        `yaml:"url"`
+	FailThreshold int           `yaml:"fail_threshold"` // 连续失败达阈值剔除
+	Concurrency   int           `yaml:"concurrency"`
+}
+
+type Server struct {
+	ProxyAddr string `yaml:"proxy_addr"` // 正向代理监听地址
+	AdminAddr string `yaml:"admin_addr"` // 管理/状态接口监听地址
+}
+
+type Database struct {
+	Path string `yaml:"path"`
+}
+
+type Log struct {
+	Level string `yaml:"level"`
+}
+
+// Load 读取 path 指定的 YAML 配置,未设置的字段填默认值。
+// key 可被环境变量 QGNET_KEY 覆盖,避免密钥写进文件。
+func Load(path string) (*Config, error) {
+	cfg := &Config{}
+	if path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("read config: %w", err)
+		}
+		if err := yaml.Unmarshal(data, cfg); err != nil {
+			return nil, fmt.Errorf("parse config %s: %w", path, err)
+		}
+	}
+	cfg.applyDefaults()
+	if err := cfg.validate(); err != nil {
+		return nil, err
+	}
+	return cfg, nil
+}
+
+func (c *Config) applyDefaults() {
+	if c.Provider.APIURL == "" {
+		c.Provider.APIURL = "https://share.proxy.qg.net/get"
+	}
+	if c.Provider.Num <= 0 {
+		c.Provider.Num = 5
+	}
+	if c.Provider.Interval <= 0 {
+		c.Provider.Interval = 30 * time.Second
+	}
+	if c.Pool.MinAvailable <= 0 {
+		c.Pool.MinAvailable = 3
+	}
+	if c.Pool.ExpireMargin <= 0 {
+		c.Pool.ExpireMargin = 30 * time.Second
+	}
+	if c.Checker.Interval <= 0 {
+		c.Checker.Interval = 30 * time.Second
+	}
+	if c.Checker.Timeout <= 0 {
+		c.Checker.Timeout = 5 * time.Second
+	}
+	if c.Checker.URL == "" {
+		c.Checker.URL = "https://www.baidu.com"
+	}
+	if c.Checker.FailThreshold <= 0 {
+		c.Checker.FailThreshold = 3
+	}
+	if c.Checker.Concurrency <= 0 {
+		c.Checker.Concurrency = 8
+	}
+	if c.Server.ProxyAddr == "" {
+		c.Server.ProxyAddr = ":8080"
+	}
+	if c.Server.AdminAddr == "" {
+		c.Server.AdminAddr = "127.0.0.1:8081"
+	}
+	if c.Database.Path == "" {
+		c.Database.Path = "data/proxy.db"
+	}
+	if c.Log.Level == "" {
+		c.Log.Level = "info"
+	}
+	if env := os.Getenv("QGNET_KEY"); env != "" {
+		c.Provider.Key = env
+	}
+}
+
+func (c *Config) validate() error {
+	if c.Provider.Key == "" {
+		return fmt.Errorf("provider.key 未配置(yaml 或环境变量 QGNET_KEY)")
+	}
+	return nil
+}
