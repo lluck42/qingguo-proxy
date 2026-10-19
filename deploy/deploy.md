@@ -1,14 +1,13 @@
 # Linux 服务器部署(systemd)
 
-## 1. 交叉编译(在开发机/Windows Git Bash 上执行)
+## 1. 编译打包(在开发机/Windows 上执行)
 
-```bash
-cd F:\html\https-proxy
-CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -o gateway ./cmd/gateway
+```powershell
+.\build.ps1    # 产物: dist\https-proxy.tar.gz(gateway + systemd unit + 本说明)
 ```
 
-纯 Go 依赖(SQLite 驱动无 CGO),产物为静态二进制,任何 x86_64 Linux 可直接跑。
-ARM 服务器把 `GOARCH=amd64` 换成 `GOARCH=arm64`。
+脚本执行完会直接打印后续 scp 与部署命令。ARM 服务器需手动改用
+`CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build`。
 
 ## 2. 上传并布置目录
 

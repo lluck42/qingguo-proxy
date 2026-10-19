@@ -85,7 +85,7 @@ go test ./...
 
 ## 服务器部署
 
-Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/https-proxy.service](deploy/https-proxy.service)(含自动重启、开机自启、日志进 journald、安全加固)。
+Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/https-proxy.service](deploy/https-proxy.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
 
 ## 注意事项
 
