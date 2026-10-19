@@ -8,7 +8,7 @@ Wants=network-online.target
 
 [Service]
 User=gateway
-WorkingDirectory=/opt/https-proxy
+WorkingDirectory=/data/gateway
 ExecStart=/data/gateway/gateway -config /data/gateway/config.yaml
 Restart=always
 RestartSec=5
