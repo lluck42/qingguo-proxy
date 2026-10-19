@@ -1,7 +1,7 @@
 # 复制为 config.yaml 并填入真实密钥(config.yaml 已被 .gitignore 排除)
 
 provider:
-  api_url: https://share.proxy.qg.net/get
+  api_url: https://share.proxy.qg.net/pool   # 通道提取用 /pool;均匀提取用 /get
   key: ""            # 青果按量提取 key
   # 上游代理认证方式(二选一):
   #   账密认证:填下面两项
