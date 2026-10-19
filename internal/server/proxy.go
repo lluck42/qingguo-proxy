@@ -41,6 +41,8 @@ type ProxyServer struct {
 
 	proxyUser string // 上游代理账密认证,空为白名单模式
 	proxyPass string
+
+	lastNoUpstream atomic.Int64 // 上次"池空"日志的 unix nano,用于限频(5秒一条)
 }
 
 func NewProxyServer(p *pool.Pool, addr, authUser, authPass string, log *slog.Logger) *ProxyServer {
@@ -126,6 +128,19 @@ func (ps *ProxyServer) logAuthHint() {
 	ps.log.Error("上游代理拒绝认证(407):检查 provider.auth_user/auth_pass 是否正确,或把本机公网IP加入青果后台白名单")
 }
 
+// logNoUpstream 池空导致 503 时留下线索(限频 5 秒一条,避免爬虫洪峰刷日志)。
+func (ps *ProxyServer) logNoUpstream(target string) {
+	now := time.Now().UnixNano()
+	last := ps.lastNoUpstream.Load()
+	if now-last < int64(5*time.Second) {
+		return
+	}
+	if ps.lastNoUpstream.CompareAndSwap(last, now) {
+		ps.log.Warn("无可用上游代理,已回503", "target", target,
+			"available", ps.pool.AvailableCount(), "hint", "偶发属正常(池子换血空窗);频繁请查拨测误杀或提取失败日志")
+	}
+}
+
 // handleHTTP 转发普通 http:// 请求(经上游代理以绝对 URI 发出)。
 func (ps *ProxyServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	if !r.URL.IsAbs() {
@@ -137,6 +152,7 @@ func (ps *ProxyServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		upstream, ok := ps.pool.Pick()
 		if !ok {
+			ps.logNoUpstream(r.Host)
 			http.Error(w, "no available upstream proxy", http.StatusServiceUnavailable)
 			return
 		}
@@ -196,6 +212,7 @@ func (ps *ProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) {
 	for attempt := 0; attempt < maxAttempts; attempt++ {
 		upstream, ok := ps.pool.Pick()
 		if !ok {
+			ps.logNoUpstream(host)
 			respondCONNECT(client, http.StatusServiceUnavailable, "no available upstream proxy")
 			return
 		}
