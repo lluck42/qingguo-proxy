@@ -160,6 +160,13 @@ func (ps *ProxyServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		out := r.Clone(r.Context())
 		out.RequestURI = "" // 客户端请求不允许带 RequestURI
 		out.Close = false
+		// 清理代理链标识头,不给目标站留下"经过代理"的线索
+		// (CONNECT 隧道无需处理:TLS 加密,中间层看不到也加不了头)
+		out.Header.Del("Proxy-Connection")
+		out.Header.Del("Proxy-Authorization") // 客户端发给网关的凭据,不得外传
+		out.Header.Del("Via")
+		out.Header.Del("X-Forwarded-For")
+		out.Header.Del("Forwarded")
 
 		ps.proxyFor.Store(out, upstream)
 		resp, err := ps.transport.RoundTrip(out)
