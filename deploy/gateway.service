@@ -1,4 +1,4 @@
-# /etc/systemd/system/https-proxy.service
+# /etc/systemd/system/gateway.service
 # HTTPS 代理池网关 systemd 守护进程,部署步骤见 deploy.md
 
 [Unit]
