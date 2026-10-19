@@ -14,7 +14,7 @@ provider:
   isp: 0
 
 pool:
-  min_available: 3
+  min_available: 1
   expire_margin: 30s
 
 checker:

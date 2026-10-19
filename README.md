@@ -18,8 +18,9 @@
 #      auth_user: ""     # 账密模式才填;白名单模式留空
 #      auth_pass: ""
 
-# 2. 启动
-go run ./cmd/gateway -config config.yaml
+# 2. 启动(配置默认找当前目录的 config.yaml,其次找可执行文件同目录,无需 -config 指定)
+go run ./cmd/gateway
+# 或直接跑编译好的: .\bin\gateway.exe
 
 # 3. 使用
 curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代理

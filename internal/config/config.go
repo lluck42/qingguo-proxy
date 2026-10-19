@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -58,6 +59,21 @@ type Database struct {
 
 type Log struct {
 	Level string `yaml:"level"`
+}
+
+// DefaultPath 按优先级查找默认配置文件:当前目录 config.yaml → 可执行文件所在目录 config.yaml。
+// 都不存在返回空串,由调用方给出明确报错。
+func DefaultPath() string {
+	if _, err := os.Stat("config.yaml"); err == nil {
+		return "config.yaml"
+	}
+	if exe, err := os.Executable(); err == nil {
+		p := filepath.Join(filepath.Dir(exe), "config.yaml")
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+	}
+	return ""
 }
 
 // Load 读取 path 指定的 YAML 配置,未设置的字段填默认值。

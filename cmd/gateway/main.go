@@ -21,12 +21,21 @@ import (
 )
 
 func main() {
-	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
+	cfgPath := flag.String("config", "", "配置文件路径(默认: 当前目录 config.yaml,其次可执行文件同目录)")
 	flag.Parse()
 
-	cfg, err := config.Load(*cfgPath)
+	path := *cfgPath
+	if path == "" {
+		path = config.DefaultPath()
+		if path == "" {
+			fmt.Fprintln(os.Stderr, "未找到 config.yaml(查找过:当前目录、可执行文件所在目录);用 -config 指定路径")
+			os.Exit(1)
+		}
+	}
+
+	cfg, err := config.Load(path)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "加载配置失败: %v\n", err)
+		fmt.Fprintf(os.Stderr, "加载配置失败(%s): %v\n", path, err)
 		os.Exit(1)
 	}
 
@@ -34,6 +43,7 @@ func main() {
 	slog.SetDefault(log)
 
 	log.Info("启动 https-proxy 网关",
+		"config", path,
 		"proxy_addr", cfg.Server.ProxyAddr,
 		"admin_addr", cfg.Server.AdminAddr,
 		"db", cfg.Database.Path,
