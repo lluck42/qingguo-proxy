@@ -128,5 +128,9 @@ func (c *Config) validate() error {
 	if c.Provider.Key == "" {
 		return fmt.Errorf("provider.key 未配置(yaml 或环境变量 QGNET_KEY)")
 	}
+	// 账密必须成对:只填一半意味着认证配置错误(空 user 会导致网关完全不带认证)
+	if (c.Provider.AuthUser == "") != (c.Provider.AuthPass == "") {
+		return fmt.Errorf("provider.auth_user 与 auth_pass 必须成对配置:账密认证两者都填,白名单认证两者都留空")
+	}
 	return nil
 }

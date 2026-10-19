@@ -83,6 +83,10 @@ go test ./...
 - 单测覆盖:青果 JSON/时区解析、错误码分类、轮询均匀性、过期/熔断/恢复状态机、CONNECT 隧道与 HTTP 转发全链路(内置假上游代理 + 假青果 API)。
 - 时区:内嵌 `time/tzdata`,Windows 无系统时区库也能正确解析北京时间。
 
+## 服务器部署
+
+Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/https-proxy.service](deploy/https-proxy.service)(含自动重启、开机自启、日志进 journald、安全加固)。
+
 ## 注意事项
 
 - 网关本身无鉴权,`proxy_addr` 不要直接暴露公网;跨机器使用请配防火墙或前置鉴权。

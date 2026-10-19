@@ -6,8 +6,8 @@ provider:
   # 上游代理认证方式(二选一):
   #   账密认证:填下面两项
   #   白名单认证:留空,并把本机公网 IP 加入青果后台白名单
-  auth_user: ""
-  auth_pass: ""
+  auth_user: "52A65C55"
+  auth_pass: "8B30023C50DC"
   num: 5
   interval: 30s
   area: ""

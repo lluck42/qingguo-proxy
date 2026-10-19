@@ -83,7 +83,12 @@ func main() {
 	wg.Add(1)
 	go func() { defer wg.Done(); as.ListenAndServe(ctx) }()
 
-	log.Info("网关已就绪。注意:本机公网 IP 需加入青果后台白名单,否则上游拨号会被拒绝")
+	if cfg.Provider.AuthUser == "" {
+		log.Info("上游认证模式:白名单(请确保本机公网 IP 已加入青果后台白名单,否则上游拨号会被拒)")
+	} else {
+		log.Info("上游认证模式:账密(网关连上游时自动携带 Proxy-Authorization,无需白名单)")
+	}
+	log.Info("网关已就绪")
 	log.Info("使用方式: curl -x http://127.0.0.1" + cfg.Server.ProxyAddr + " https://httpbin.org/ip")
 
 	<-ctx.Done()
