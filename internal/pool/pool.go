@@ -19,6 +19,11 @@ type Config struct {
 	MinAvailable  int           // 可用数低于此值触发补拉
 	ExpireMargin  time.Duration // 距 deadline 不足此值不再选用
 	FailThreshold int           // 连续失败达阈值剔除
+
+	// 通道提取模式:每轮先查 /channels,空闲>0 才提取,空了直接跳过
+	ChannelMode     bool
+	ChannelsFallback int // 通道总数兜底值(/channels 失败时用);0=无兜底
+	MaxFetch         int // 单次提取上限(固定模式的每轮数量)
 }
 
 type entry struct {
@@ -45,6 +50,11 @@ type Pool struct {
 
 	// 补拉节流:提取频率仍受 FetchInterval 约束,避免打爆每分钟配额
 	lastFetch atomic.Int64 // unix nano
+
+	// 通道模式状态(供 /stats 展示),每轮 tickFetch 后更新
+	chTotal atomic.Int64
+	chIdle  atomic.Int64
+	chHeld  atomic.Int64
 }
 
 func New(st *store.Store, pc *provider.Client, cfg Config, log *slog.Logger) *Pool {
@@ -63,7 +73,7 @@ func (p *Pool) Run(ctx context.Context) {
 
 	// 启动立即提取一次,尽快填充池子
 	p.markFetched()
-	if err := p.fetchOnce(ctx); err != nil {
+	if err := p.tickFetch(ctx); err != nil {
 		p.log.Error("初始提取失败", "err", err)
 	}
 
@@ -100,21 +110,110 @@ func (p *Pool) fetchLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := p.fetchOnce(ctx); err != nil {
+			if err := p.tickFetch(ctx); err != nil {
 				p.log.Warn("定时提取失败", "err", err)
 			}
 		}
 	}
 }
 
-// fetchOnce 调用青果 API 并合并结果;限频错误退避到下一分钟。
-func (p *Pool) fetchOnce(ctx context.Context) error {
-	ips, err := p.pc.Fetch(ctx)
+// tickFetch 按配置模式分发:通道模式按空闲通道补齐,否则固定节奏提取。
+func (p *Pool) tickFetch(ctx context.Context) error {
+	if p.cfg.ChannelMode {
+		return p.channelFetchOnce(ctx)
+	}
+	return p.fetchN(ctx, 0)
+}
+
+// channelFetchOnce 通道提取模式:以 /channels 的空闲数为唯一真源,
+// 空闲为 0 时不调提取接口(避免 NO_AVAILABLE_CHANNEL 刷屏)。
+func (p *Pool) channelFetchOnce(ctx context.Context) error {
+	total, idle, err := p.pc.Channels(ctx)
 	if err != nil {
-		if provider.IsRateLimited(err) {
+		// 查询失败降级:用已知总数 - 本地未过期数推算缺口
+		need := p.fallbackNeed()
+		if need <= 0 {
+			return nil
+		}
+		p.log.Warn("查询通道数失败,按本地推算补齐", "err", err, "need", need)
+		return p.fetchN(ctx, need)
+	}
+	p.chTotal.Store(int64(total))
+
+	if idle <= 0 {
+		p.refreshChannelStats(total)
+		p.log.Debug("通道已满载,本轮跳过提取", "total", total, "held", p.heldCount())
+		return nil
+	}
+	n := idle
+	if p.cfg.MaxFetch > 0 && n > p.cfg.MaxFetch {
+		n = p.cfg.MaxFetch
+	}
+	err = p.fetchN(ctx, n)
+	p.refreshChannelStats(total) // 提取后反映最新占用
+	return err
+}
+
+// refreshChannelStats 按本地持有量刷新通道占用展示值(idle = total - held)。
+func (p *Pool) refreshChannelStats(total int) {
+	held := int64(p.heldCount())
+	p.chHeld.Store(held)
+	idle := int64(total) - held
+	if idle < 0 {
+		idle = 0
+	}
+	p.chIdle.Store(idle)
+}
+
+// fallbackNeed /channels 失败时的本地推算:(已知通道总数 - 未过期IP数,含 dead)。
+func (p *Pool) fallbackNeed() int {
+	total := int(p.chTotal.Load())
+	if total == 0 {
+		total = p.cfg.ChannelsFallback
+	}
+	if total == 0 {
+		// 完全无信息,保守提一批
+		if p.cfg.MaxFetch > 0 {
+			return p.cfg.MaxFetch
+		}
+		return 1
+	}
+	need := total - p.heldCount()
+	if need < 1 {
+		return 0
+	}
+	if p.cfg.MaxFetch > 0 && need > p.cfg.MaxFetch {
+		need = p.cfg.MaxFetch
+	}
+	return need
+}
+
+// heldCount 本地持有的未过期 IP 数(dead 也占通道,计入)。
+func (p *Pool) heldCount() int {
+	return len(p.Servers())
+}
+
+// ChannelStats 通道模式状态(total/idle/held);非通道模式 ok=false。
+func (p *Pool) ChannelStats() (total, idle, held int64, ok bool) {
+	if !p.cfg.ChannelMode {
+		return 0, 0, 0, false
+	}
+	return p.chTotal.Load(), p.chIdle.Load(), p.chHeld.Load(), true
+}
+
+// fetchN 调用青果 API 提取指定数量(num<=0 用默认)并合并;限频错误退避到下一分钟。
+func (p *Pool) fetchN(ctx context.Context, num int) error {
+	ips, err := p.pc.FetchNum(ctx, num)
+	if err != nil {
+		switch {
+		case provider.IsRateLimited(err):
 			// 每分钟配额用尽:等到下一分钟边界再继续
 			p.log.Warn("提取触发频率/配额限制,退避至下一分钟", "err", err)
 			sleepUntilNextMinute(ctx)
+		case provider.IsChannelExhausted(err):
+			// 通道占满:池内 IP 尚在有效期,等其过期释放通道后自动恢复
+			p.log.Info("套餐通道已占满(同时在线IP数达上限),等待已有IP过期释放后自动恢复",
+				"available", p.AvailableCount())
 		}
 		return err
 	}
@@ -349,7 +448,7 @@ func (p *Pool) FetchNowIfLow(ctx context.Context) {
 		return
 	}
 	p.log.Info("可用代理低于水位线,触发补拉", "available", p.AvailableCount())
-	if err := p.fetchOnce(ctx); err != nil {
+	if err := p.tickFetch(ctx); err != nil {
 		p.log.Warn("补拉失败", "err", err)
 	}
 }

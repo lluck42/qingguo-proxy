@@ -35,16 +35,22 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代
 
 | 组件 | 职责 |
 |---|---|
-| provider | 调青果 `/get` API 提取 IP;`deadline`(北京时间)转 UTC;识别限频/配额/key 失效等错误码 |
+| provider | 调青果 API 提取 IP;`deadline`(北京时间)转 UTC;识别限频/通道占满/key 失效等错误码;`/channels` 查通道占用 |
 | pool | 内存池为权威状态:轮询选择(固定顺序保证均匀)、过期清扫(每10s,留 30s 余量)、低水位补拉(仍受提取间隔节流)、失败熔断/恢复 |
 | store | GORM + SQLite(glebarez 纯 Go 驱动,免 CGO);重启恢复可用 IP,累计成功率统计 |
-| checker | 定时经每个代理 GET 测试 URL,连续失败达阈值剔除,恢复成功自动回池 |
+| checker | 定时经每个代理 GET 测试 URL,连续失败达阈值剔除路由,恢复成功自动回池 |
 | server | CONNECT 隧道手写实现(Hijack + 双向透传);普通 HTTP 经 `http.Transport` 转发(按 上游×目标host 复用连接);失败自动换下一个上游重试一次 |
+
+### 两种提取模式(provider.mode)
+
+- **channel(通道提取,推荐)**:每轮先调 `/channels` 查空闲通道,有空闲才提取对应数量(`distinct=true` 保证提的都是新 IP),通道满时直接跳过提取调用。通道利用率最大化,不浪费 API 配额。`channels: 0` 自动查询通道总数。
+  - 注意青果机制:短效 IP **不能提前释放**,坏 IP 也会占住通道直到自然过期,过期后下一轮自动补新。
+- **留空(固定节奏)**:每 `interval` 秒固定提 `num` 个,适合均匀/按量提取套餐。
 
 ### 生命周期
 
 ```
-提取(30s定时+低水位补拉) ──▶ available ──deadline到──▶ expired(剔除)
+提取(定时+低水位补拉/通道空闲补齐) ──▶ available ──deadline到──▶ expired(剔除)
                                 │  ▲
                         连续失败≥3│  │拨测/使用成功
                                 ▼  │
@@ -85,7 +91,7 @@ go test ./...
 
 ## 服务器部署
 
-Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/https-proxy.service](deploy/https-proxy.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
+Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/gateway.service](deploy/gateway.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
 
 ## 注意事项
 

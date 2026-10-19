@@ -53,11 +53,21 @@ func (a *AdminServer) handleStats(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	writeJSON(w, map[string]any{
+	out := map[string]any{
 		"time":          now.Format(time.RFC3339),
 		"available_now": a.pl.AvailableCount(),
 		"unexpired":     counts,
-	})
+	}
+	// 通道提取模式:附带通道利用率(占用=total-idle)
+	if total, idle, held, ok := a.pl.ChannelStats(); ok {
+		out["channels"] = map[string]int64{
+			"total":    total,
+			"idle":     idle,
+			"occupied": total - idle,
+			"pool_held": held,
+		}
+	}
+	writeJSON(w, out)
 }
 
 func (a *AdminServer) handlePool(w http.ResponseWriter, r *http.Request) {

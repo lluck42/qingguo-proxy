@@ -23,7 +23,11 @@ type Provider struct {
 	Key      string        `yaml:"key"`
 	AuthUser string        `yaml:"auth_user"` // 上游代理账密认证(青果"账密模式");白名单模式留空
 	AuthPass string        `yaml:"auth_pass"`
-	Num      int           `yaml:"num"`      // 每次提取个数
+	// Mode 提取模式:channel=通道提取(按空闲通道数补齐,自动调 /channels);
+	// 留空=固定节奏提取(每 interval 提 num 个)
+	Mode     string        `yaml:"mode"`
+	Channels int           `yaml:"channels"` // 通道模式:通道总数兜底值;0=自动查询
+	Num      int           `yaml:"num"`      // 每次提取个数(固定模式/通道模式单次上限)
 	Interval time.Duration `yaml:"interval"` // 提取间隔
 	Area     string        `yaml:"area"`
 	ISP      int           `yaml:"isp"`
@@ -131,6 +135,9 @@ func (c *Config) validate() error {
 	// 账密必须成对:只填一半意味着认证配置错误(空 user 会导致网关完全不带认证)
 	if (c.Provider.AuthUser == "") != (c.Provider.AuthPass == "") {
 		return fmt.Errorf("provider.auth_user 与 auth_pass 必须成对配置:账密认证两者都填,白名单认证两者都留空")
+	}
+	if c.Provider.Mode != "" && c.Provider.Mode != "channel" {
+		return fmt.Errorf("provider.mode 仅支持 channel(通道提取)或留空(固定节奏),当前: %q", c.Provider.Mode)
 	}
 	return nil
 }

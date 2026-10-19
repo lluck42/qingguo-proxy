@@ -27,12 +27,13 @@ var beijingLoc = func() *time.Location {
 
 // 提取配额/API 频率类错误:等待下一分钟重试即可。
 const (
-	CodeRequestLimit  = "REQUEST_LIMIT_EXCEEDED"
-	CodeExtractLimit  = "EXTRACT_LIMIT_EXCEEDED"
-	CodeNoResource    = "NO_RESOURCE_FOUND"
-	CodeInvalidKey    = "INVALID_KEY"
+	CodeRequestLimit   = "REQUEST_LIMIT_EXCEEDED"
+	CodeExtractLimit   = "EXTRACT_LIMIT_EXCEEDED"
+	CodeNoResource     = "NO_RESOURCE_FOUND"
+	CodeInvalidKey     = "INVALID_KEY"
 	CodeUnavailableKey = "UNAVAILABLE_KEY"
-	CodeKeyBlock      = "KEY_BLOCK"
+	CodeKeyBlock       = "KEY_BLOCK"
+	CodeNoChannel      = "NO_AVAILABLE_CHANNEL"
 )
 
 // APIError 青果接口返回的非 SUCCESS 状态。
@@ -52,6 +53,13 @@ func IsRateLimited(err error) bool {
 		return false
 	}
 	return ae.Code == CodeRequestLimit || ae.Code == CodeExtractLimit
+}
+
+// IsChannelExhausted 通道提取套餐的在线 IP 数达到上限,
+// 等已有 IP 过期释放通道后自动恢复,无需人工干预。
+func IsChannelExhausted(err error) bool {
+	ae, ok := err.(*APIError)
+	return ok && ae.Code == CodeNoChannel
 }
 
 // IsFatalAuth key 无效/被封,人工介入才有意义。
@@ -80,35 +88,89 @@ type qgResponse struct {
 }
 
 type Client struct {
-	apiURL string
-	key    string
-	num    int
-	area   string
-	isp    int
-	http   *http.Client
+	apiURL   string
+	key      string
+	num      int
+	area     string
+	isp      int
+	distinct bool // true: 不提取已在用的 IP(通道模式填充空闲通道用)
+	http     *http.Client
 }
 
-func New(apiURL, key string, num int, area string, isp int) *Client {
+func New(apiURL, key string, num int, area string, isp int, distinct bool) *Client {
 	return &Client{
-		apiURL: apiURL,
-		key:    key,
-		num:    num,
-		area:   area,
-		isp:    isp,
-		http:   &http.Client{Timeout: 10 * time.Second},
+		apiURL:   apiURL,
+		key:      key,
+		num:      num,
+		area:     area,
+		isp:      isp,
+		distinct: distinct,
+		http:     &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
+// channelsURL 由提取接口地址推导:/get → /channels(同域名)
+func (c *Client) channelsURL() string {
+	u, err := url.Parse(c.apiURL)
+	if err != nil {
+		return ""
+	}
+	u.Path = "/channels"
+	return u.String()
+}
+
+type channelsResponse struct {
+	Code      string `json:"code"`
+	RequestID string `json:"request_id"`
+	Data      struct {
+		Total int `json:"total"`
+		Idle  int `json:"idle"`
+	} `json:"data"`
+}
+
+// Channels 查询通道提取套餐的通道总数与空闲数。
+func (c *Client) Channels(ctx context.Context) (total, idle int, err error) {
+	u := c.channelsURL()
+	if u == "" {
+		return 0, 0, fmt.Errorf("invalid api_url, cannot derive /channels")
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+url.Values{"key": {c.key}}.Encode(), nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("build request: %w", err)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, 0, fmt.Errorf("call /channels: %w", err)
+	}
+	defer resp.Body.Close()
+
+	var body channelsResponse
+	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
+		return 0, 0, fmt.Errorf("decode /channels response (http %d): %w", resp.StatusCode, err)
+	}
+	if body.Code != "SUCCESS" {
+		return 0, 0, &APIError{Code: body.Code, RequestID: body.RequestID}
+	}
+	return body.Data.Total, body.Data.Idle, nil
+}
+
 // Fetch 提取一批代理 IP,deadline 统一转成 UTC。
-func (c *Client) Fetch(ctx context.Context) ([]model.ProxyIP, error) {
+// num<=0 时使用构造时的默认值。
+func (c *Client) FetchNum(ctx context.Context, num int) ([]model.ProxyIP, error) {
+	if num <= 0 {
+		num = c.num
+	}
 	q := url.Values{}
 	q.Set("key", c.key)
-	q.Set("num", fmt.Sprintf("%d", c.num))
+	q.Set("num", fmt.Sprintf("%d", num))
 	if c.area != "" {
 		q.Set("area", c.area)
 	}
 	if c.isp != 0 {
 		q.Set("isp", fmt.Sprintf("%d", c.isp))
+	}
+	if c.distinct {
+		q.Set("distinct", "true")
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiURL+"?"+q.Encode(), nil)

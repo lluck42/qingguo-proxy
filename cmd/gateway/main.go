@@ -47,13 +47,22 @@ func main() {
 	}
 	defer st.Close()
 
-	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key, cfg.Provider.Num, cfg.Provider.Area, cfg.Provider.ISP)
+	channelMode := cfg.Provider.Mode == "channel"
+	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key, cfg.Provider.Num,
+		cfg.Provider.Area, cfg.Provider.ISP, channelMode)
 	pl := pool.New(st, pc, pool.Config{
-		FetchInterval: cfg.Provider.Interval,
-		MinAvailable:  cfg.Pool.MinAvailable,
-		ExpireMargin:  cfg.Pool.ExpireMargin,
-		FailThreshold: cfg.Checker.FailThreshold,
+		FetchInterval:    cfg.Provider.Interval,
+		MinAvailable:     cfg.Pool.MinAvailable,
+		ExpireMargin:     cfg.Pool.ExpireMargin,
+		FailThreshold:    cfg.Checker.FailThreshold,
+		ChannelMode:      channelMode,
+		ChannelsFallback: cfg.Provider.Channels,
+		MaxFetch:         cfg.Provider.Num,
 	}, log)
+
+	if channelMode {
+		log.Info("提取模式:通道提取(按空闲通道自动补齐,通道满时跳过提取)")
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

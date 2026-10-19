@@ -36,8 +36,8 @@ func TestFetchParsesResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "k1", 5, "", 0)
-	ips, err := c.Fetch(context.Background())
+	c := New(srv.URL, "k1", 5, "", 0, false)
+	ips, err := c.FetchNum(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -51,6 +51,44 @@ func TestFetchParsesResponse(t *testing.T) {
 	wantDeadline := time.Date(2026, 10, 19, 4, 0, 0, 0, time.UTC) // 北京时间 12:00 = UTC 04:00
 	if !first.Deadline.Equal(wantDeadline) {
 		t.Errorf("deadline = %v, want %v", first.Deadline.UTC(), wantDeadline)
+	}
+}
+
+func TestChannelsAndDistinct(t *testing.T) {
+	var gotPaths []string
+	var gotDistinct []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		gotDistinct = append(gotDistinct, r.URL.Query().Get("distinct"))
+		switch r.URL.Path {
+		case "/channels":
+			_, _ = w.Write([]byte(`{"code":"SUCCESS","data":{"total":10,"idle":3},"request_id":"r"}`))
+		case "/get":
+			_, _ = w.Write([]byte(`{"code":"SUCCESS","data":[{"proxy_ip":"1.1.1.1","server":"1.1.1.1:80","area":"","isp":"","deadline":"2026-10-19 12:00:00"}],"request_id":"r"}`))
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL+"/get", "k", 5, "", 0, true)
+
+	total, idle, err := c.Channels(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 10 || idle != 3 {
+		t.Fatalf("channels = %d/%d, want 10/3", total, idle)
+	}
+
+	if _, err := c.FetchNum(context.Background(), 2); err != nil {
+		t.Fatal(err)
+	}
+	if gotPaths[1] != "/get" {
+		t.Fatalf("fetch path = %s, want /get", gotPaths[1])
+	}
+	if gotDistinct[1] != "true" {
+		t.Fatalf("distinct = %q, want true (channel mode dedupe)", gotDistinct[1])
 	}
 }
 
@@ -71,8 +109,8 @@ func TestFetchErrorClassification(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"code": "` + tc.code + `", "request_id": "r"}`))
 		}))
-		c := New(srv.URL, "k", 1, "", 0)
-		_, err := c.Fetch(context.Background())
+		c := New(srv.URL, "k", 1, "", 0, false)
+		_, err := c.FetchNum(context.Background(), 0)
 		srv.Close()
 		if err == nil {
 			t.Fatalf("[%s] expected error", tc.code)
