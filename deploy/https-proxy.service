@@ -7,9 +7,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=https-proxy
+User=gateway
 WorkingDirectory=/opt/https-proxy
-ExecStart=/opt/https-proxy/gateway -config /opt/https-proxy/config.yaml
+ExecStart=/data/gateway/gateway -config /data/gateway/config.yaml
 Restart=always
 RestartSec=5
 LimitNOFILE=65536
