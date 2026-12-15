@@ -88,24 +88,29 @@ type qgResponse struct {
 }
 
 type Client struct {
-	apiURL   string
-	key      string
-	num      int
-	area     string
-	isp      int
-	distinct bool // true: 不提取已在用的 IP(通道模式填充空闲通道用)
-	http     *http.Client
+	apiURL     string
+	key        string
+	num        int
+	area       string
+	isp        int
+	distinct   bool          // true: 不提取已在用的 IP(通道模式填充空闲通道用)
+	defaultTTL time.Duration // 资源无 deadline 字段时(如 tunpool 隧道型)的假定有效期
+	http       *http.Client
 }
 
-func New(apiURL, key string, num int, area string, isp int, distinct bool) *Client {
+func New(apiURL, key string, num int, area string, isp int, distinct bool, defaultTTL time.Duration) *Client {
+	if defaultTTL <= 0 {
+		defaultTTL = 5 * time.Minute
+	}
 	return &Client{
-		apiURL:   apiURL,
-		key:      key,
-		num:      num,
-		area:     area,
-		isp:      isp,
-		distinct: distinct,
-		http:     &http.Client{Timeout: 10 * time.Second},
+		apiURL:     apiURL,
+		key:        key,
+		num:        num,
+		area:       area,
+		isp:        isp,
+		distinct:   distinct,
+		defaultTTL: defaultTTL,
+		http:       &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
@@ -196,9 +201,15 @@ func (c *Client) FetchNum(ctx context.Context, num int) ([]model.ProxyIP, error)
 		if d.Server == "" {
 			continue
 		}
-		deadline, err := parseDeadline(d.Deadline)
-		if err != nil {
-			return nil, fmt.Errorf("parse deadline %q of %s: %w", d.Deadline, d.Server, err)
+		// tunpool 隧道型资源没有 deadline 字段:按默认有效期处理,
+		// 到期后本地剔除,通道模式会经 /channels 重新对账补齐
+		deadline := time.Now().Add(c.defaultTTL)
+		if d.Deadline != "" {
+			var err error
+			deadline, err = parseDeadline(d.Deadline)
+			if err != nil {
+				return nil, fmt.Errorf("parse deadline %q of %s: %w", d.Deadline, d.Server, err)
+			}
 		}
 		out = append(out, model.ProxyIP{
 			Server:   d.Server,

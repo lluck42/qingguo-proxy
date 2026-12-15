@@ -19,6 +19,32 @@ func TestParseDeadlineBeijingToUTC(t *testing.T) {
 	}
 }
 
+// tunpool 隧道型资源无 deadline 字段:应按默认有效期入库而不是报错。
+func TestFetchEmptyDeadlineUsesDefaultTTL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{
+			"code": "SUCCESS",
+			"data": [
+				{"proxy_ip": "", "server": "tunpool-abc123.qg.net:25488", "area": "", "isp": "", "deadline": ""}
+			],
+			"request_id": "rid-2"
+		}`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "k1", 5, "", 0, false, 3*time.Minute)
+	ips, err := c.FetchNum(context.Background(), 0)
+	if err != nil {
+		t.Fatalf("empty deadline should not fail: %v", err)
+	}
+	if len(ips) != 1 {
+		t.Fatalf("got %d ips, want 1", len(ips))
+	}
+	if d := ips[0].Deadline; d.Before(time.Now().Add(2*time.Minute)) || d.After(time.Now().Add(4*time.Minute)) {
+		t.Fatalf("deadline %v not within default TTL window (now+3min)", d)
+	}
+}
+
 func TestFetchParsesResponse(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
@@ -36,7 +62,7 @@ func TestFetchParsesResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "k1", 5, "", 0, false)
+	c := New(srv.URL, "k1", 5, "", 0, false, 0)
 	ips, err := c.FetchNum(context.Background(), 0)
 	if err != nil {
 		t.Fatal(err)
@@ -71,7 +97,7 @@ func TestChannelsAndDistinct(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/get", "k", 5, "", 0, true)
+	c := New(srv.URL+"/get", "k", 5, "", 0, true, 0)
 
 	total, idle, err := c.Channels(context.Background())
 	if err != nil {
@@ -109,7 +135,7 @@ func TestFetchErrorClassification(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"code": "` + tc.code + `", "request_id": "r"}`))
 		}))
-		c := New(srv.URL, "k", 1, "", 0, false)
+		c := New(srv.URL, "k", 1, "", 0, false, 0)
 		_, err := c.FetchNum(context.Background(), 0)
 		srv.Close()
 		if err == nil {

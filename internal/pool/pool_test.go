@@ -186,7 +186,7 @@ func TestChannelModeFetch(t *testing.T) {
 	}
 	defer st.Close()
 
-	pc := provider.New(api.URL+"/get", "k", 5, "", 0, true)
+	pc := provider.New(api.URL+"/get", "k", 5, "", 0, true, 0)
 	p := New(st, pc, Config{
 		FetchInterval: time.Minute,
 		MinAvailable:  1,

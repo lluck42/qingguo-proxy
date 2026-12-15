@@ -6,4 +6,4 @@ data/
 *.log
 config.yaml
 dist/
-/gateway
+/qingguo-proxy

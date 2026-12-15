@@ -59,7 +59,7 @@ func main() {
 
 	channelMode := cfg.Provider.Mode == "channel"
 	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key, cfg.Provider.Num,
-		cfg.Provider.Area, cfg.Provider.ISP, channelMode)
+		cfg.Provider.Area, cfg.Provider.ISP, channelMode, cfg.Provider.DefaultTTL)
 	pl := pool.New(st, pc, pool.Config{
 		FetchInterval:    cfg.Provider.Interval,
 		MinAvailable:     cfg.Pool.MinAvailable,

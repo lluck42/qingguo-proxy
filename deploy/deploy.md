@@ -3,7 +3,7 @@
 ## 1. 编译打包(Windows 开发机上执行)
 
 ```powershell
-.\build.ps1    # 产物: dist\gateway.tar.gz(gateway + gateway.service + 本说明)
+.\build.ps1    # 产物: dist\qingguo-proxy.tar.gz(qingguo-proxy + qingguo-proxy.service + 本说明)
 ```
 
 脚本执行完会打印后续 scp 与部署命令。ARM 服务器需手动:
@@ -11,27 +11,27 @@
 
 ## 2. 上传并布置目录
 
-约定目录 `/data/gateway`,服务用户 `gateway`(与 gateway.service 一致):
+约定目录 `/data/qingguo-proxy`,服务用户 `qingguo-proxy`(与 qingguo-proxy.service 一致):
 
 ```bash
 # 开发机
-scp dist\gateway.tar.gz config.yaml root@服务器IP:/tmp/
+scp dist\qingguo-proxy.tar.gz config.yaml root@服务器IP:/tmp/
 
 # 服务器
-sudo mkdir -p /data/gateway
-sudo tar -xzf /tmp/gateway.tar.gz -C /data/gateway/
-sudo mv /data/gateway/gateway.service /etc/systemd/system/
-sudo mv /tmp/config.yaml /data/gateway/
-sudo useradd -r -s /usr/sbin/nologin gateway
-sudo chown -R gateway:gateway /data/gateway
-sudo chmod 600 /data/gateway/config.yaml   # 含 key/密码,别让其他用户读
+sudo mkdir -p /data/qingguo-proxy
+sudo tar -xzf /tmp/qingguo-proxy.tar.gz -C /data/qingguo-proxy/
+sudo mv /data/qingguo-proxy/qingguo-proxy.service /etc/systemd/system/
+sudo mv /tmp/config.yaml /data/qingguo-proxy/
+sudo useradd -r -s /usr/sbin/nologin qingguo-proxy
+sudo chown -R qingguo-proxy:qingguo-proxy /data/qingguo-proxy
+sudo chmod 600 /data/qingguo-proxy/config.yaml   # 含 key/密码,别让其他用户读
 ```
 
 目录结构(data/ 运行时自动创建):
 
 ```
-/data/gateway/
-├── gateway         # 二进制
+/data/qingguo-proxy/
+├── qingguo-proxy   # 二进制
 ├── config.yaml     # 配置
 └── data/proxy.db   # 运行时生成
 ```
@@ -40,11 +40,11 @@ sudo chmod 600 /data/gateway/config.yaml   # 含 key/密码,别让其他用户�
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable --now gateway
+sudo systemctl enable --now qingguo-proxy
 
-systemctl status gateway
-journalctl -u gateway -f          # 实时日志
-journalctl -u gateway --since today
+systemctl status qingguo-proxy
+journalctl -u qingguo-proxy -f          # 实时日志
+journalctl -u qingguo-proxy --since today
 ```
 
 ## 4. 验证
@@ -61,9 +61,9 @@ curl http://127.0.0.1:8081/stats                       # 池状态(通道模式�
 ## 5. 常用运维
 
 ```bash
-sudo systemctl restart gateway    # 改完 config.yaml 后重启生效
-sudo systemctl stop gateway
-journalctl -u gateway -n 200
+sudo systemctl restart qingguo-proxy    # 改完 config.yaml 后重启生效
+sudo systemctl stop qingguo-proxy
+journalctl -u qingguo-proxy -n 200
 ```
 
 ## 更新版本
@@ -71,8 +71,8 @@ journalctl -u gateway -n 200
 开发机 `.\build.ps1` 重新打包,上传覆盖后:
 
 ```bash
-sudo tar -xzf /tmp/gateway.tar.gz -C /data/gateway/ gateway
-sudo systemctl restart gateway
+sudo tar -xzf /tmp/qingguo-proxy.tar.gz -C /data/qingguo-proxy/ qingguo-proxy
+sudo systemctl restart qingguo-proxy
 ```
 
 IP 池和使用统计都在 SQLite 里,重启/升级不丢。

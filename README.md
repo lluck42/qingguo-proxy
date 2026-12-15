@@ -19,8 +19,8 @@
 #      auth_pass: ""
 
 # 2. 启动(配置默认找当前目录的 config.yaml,其次找可执行文件同目录,无需 -config 指定)
-go run ./cmd/gateway
-# 或直接跑编译好的: .\bin\gateway.exe
+go run ./cmd/qingguo-proxy
+# 或直接跑编译好的: .\bin\qingguo-proxy.exe
 
 # 3. 使用
 curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代理
@@ -83,7 +83,7 @@ curl http://127.0.0.1:8081/pool    # 每个IP的出口IP/地区/剩余有效期/
 ## 构建与测试
 
 ```bash
-go build -o bin/gateway.exe ./cmd/gateway
+go build -o bin/qingguo-proxy.exe ./cmd/qingguo-proxy
 go test ./...
 ```
 
@@ -92,7 +92,7 @@ go test ./...
 
 ## 服务器部署
 
-Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/gateway.service](deploy/gateway.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
+Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/qingguo-proxy.service](deploy/qingguo-proxy.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
 
 ## 注意事项
 

@@ -1,4 +1,4 @@
-# /etc/systemd/system/gateway.service
+# /etc/systemd/system/qingguo-proxy.service
 # HTTPS 代理池网关 systemd 守护进程,部署步骤见 deploy.md
 
 [Unit]
@@ -7,9 +7,9 @@ After=network-online.target
 Wants=network-online.target
 
 [Service]
-User=gateway
-WorkingDirectory=/data/gateway
-ExecStart=/data/gateway/gateway -config /data/gateway/config.yaml
+User=qingguo-proxy
+WorkingDirectory=/data/qingguo-proxy
+ExecStart=/data/qingguo-proxy/qingguo-proxy -config /data/qingguo-proxy/config.yaml
 Restart=always
 RestartSec=5
 LimitNOFILE=65536

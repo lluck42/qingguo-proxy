@@ -30,8 +30,10 @@ type Provider struct {
 	Channels int           `yaml:"channels"` // 通道模式:通道总数兜底值;0=自动查询
 	Num      int           `yaml:"num"`      // 每次提取个数(固定模式/通道模式单次上限)
 	Interval time.Duration `yaml:"interval"` // 提取间隔
-	Area     string        `yaml:"area"`
-	ISP      int           `yaml:"isp"`
+	// DefaultTTL 提取结果缺少 deadline 字段时(如 tunpool 隧道型资源)的假定有效期
+	DefaultTTL time.Duration `yaml:"default_ttl"`
+	Area       string        `yaml:"area"`
+	ISP        int           `yaml:"isp"`
 }
 
 type Pool struct {
@@ -105,6 +107,9 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Provider.Interval <= 0 {
 		c.Provider.Interval = 30 * time.Second
+	}
+	if c.Provider.DefaultTTL <= 0 {
+		c.Provider.DefaultTTL = 5 * time.Minute
 	}
 	if c.Pool.MinAvailable <= 0 {
 		c.Pool.MinAvailable = 3

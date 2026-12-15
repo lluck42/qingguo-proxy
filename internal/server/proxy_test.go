@@ -121,7 +121,7 @@ func newTestStack(t *testing.T, upstreamAddr, authUser, authPass string) (gwAddr
 	}
 	t.Cleanup(func() { st.Close() })
 
-	pc := provider.New(api.URL, "test-key", 1, "", 0, false)
+	pc := provider.New(api.URL, "test-key", 1, "", 0, false, 0)
 	pl := pool.New(st, pc, pool.Config{
 		FetchInterval: time.Minute,
 		MinAvailable:  1,
