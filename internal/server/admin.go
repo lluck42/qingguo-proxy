@@ -12,9 +12,9 @@ import (
 
 // AdminServer 本机管理接口:/stats 池概况,/pool IP 明细。
 type AdminServer struct {
-	pl   *pool.Pool
-	log  *slog.Logger
-	srv  *http.Server
+	pl  *pool.Pool
+	log *slog.Logger
+	srv *http.Server
 }
 
 func NewAdminServer(pl *pool.Pool, addr string, log *slog.Logger) *AdminServer {
@@ -55,9 +55,9 @@ func (a *AdminServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	// 通道提取模式:附带通道利用率(占用=total-idle)
 	if total, idle, held, ok := a.pl.ChannelStats(); ok {
 		out["channels"] = map[string]int64{
-			"total":    total,
-			"idle":     idle,
-			"occupied": total - idle,
+			"total":     total,
+			"idle":      idle,
+			"occupied":  total - idle,
 			"pool_held": held,
 		}
 	}

@@ -5,8 +5,8 @@ package pool
 import (
 	"context"
 	"log/slog"
-	"sync"
 	"sort"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -36,14 +36,14 @@ type entry struct {
 }
 
 type Pool struct {
-	cfg   Config
-	pc    *provider.Client
-	log   *slog.Logger
+	cfg Config
+	pc  *provider.Client
+	log *slog.Logger
 
 	mu      sync.RWMutex
 	entries map[string]*entry // key: server "ip:port"
 	// 稳定顺序的 server 列表:map 遍历顺序随机,轮询必须基于固定顺序才均匀
-	order   []string
+	order []string
 
 	rr atomic.Uint64 // 轮询游标
 
@@ -471,6 +471,7 @@ func (p *Pool) ListUnexpired(now time.Time) []EntryView {
 	p.mu.RUnlock()
 	return out
 }
+
 // CountByStatus 未过期代理按状态计数。
 func (p *Pool) CountByStatus(now time.Time) map[string]int64 {
 	p.mu.RLock()

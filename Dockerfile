@@ -11,7 +11,7 @@ COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
 COPY . .
-# CGO_ENABLED=0:sqlite 用的是纯 Go 驱动,产物不依赖动态库
+# 纯 Go 静态编译,产物不依赖动态库
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=0 go build -ldflags "-s -w" -o /out/qingguo-proxy ./cmd/qingguo-proxy
@@ -21,8 +21,6 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM alpine:3.24
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/qingguo-proxy /app/qingguo-proxy
-# data/ 交给应用用户:命名卷首次挂载会继承这个目录的属主
-RUN mkdir -p /app/data && chown 10001:10001 /app/data
 USER 10001:10001
 WORKDIR /app
 EXPOSE 4321 4322

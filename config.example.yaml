@@ -38,9 +38,7 @@ checker:
   concurrency: 8
 
 # 监听端口写死在代码里,无需配置:正向代理 4321,管理/状态接口 4322
-
-database:
-  path: data/proxy.db
+# IP 池只在内存里维护,不落盘,没有数据库相关配置
 
 log:
   level: info        # debug | info | warn | error

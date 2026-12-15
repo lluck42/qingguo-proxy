@@ -16,7 +16,7 @@ import (
 	"https-proxy/internal/config"
 	"https-proxy/internal/pool"
 	"https-proxy/internal/provider"
-		"https-proxy/internal/server"
+	"https-proxy/internal/server"
 )
 
 func main() {

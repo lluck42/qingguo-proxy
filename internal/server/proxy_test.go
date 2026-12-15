@@ -10,13 +10,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"testing"
 	"time"
 
 	"https-proxy/internal/pool"
 	"https-proxy/internal/provider"
-	"https-proxy/internal/store"
 )
 
 // startFakeProxy 启动一个最小可用的 HTTP 正向代理(支持绝对 URI 与 CONNECT),
@@ -115,14 +113,8 @@ func newTestStack(t *testing.T, upstreamAddr, authUser, authPass string) (gwAddr
 	}))
 	t.Cleanup(api.Close)
 
-	st, err := store.Open(filepath.Join(t.TempDir(), "it.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { st.Close() })
-
 	pc := provider.New(api.URL, "test-key", 1, "", 0, false, 0)
-	pl := pool.New(st, pc, pool.Config{
+	pl := pool.New(pc, pool.Config{
 		FetchInterval: time.Minute,
 		MinAvailable:  1,
 		ExpireMargin:  5 * time.Second,

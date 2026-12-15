@@ -14,5 +14,4 @@ services:
       TZ: Asia/Shanghai # 日志时间用北京时间(时区库已内嵌)
     volumes:
       - ./config.yaml:/app/config.yaml:ro # 含密钥:只读挂载,不打进镜像
-      # SQLite(data/proxy.db)存在容器内部,不挂载:重建容器后重新提取 IP 即可。
-      # 如需保留,挂载宿主机目录后要先 chown -R 10001:10001,否则容器内无写权限
+      # IP 池只在内存里,无需挂载数据目录:重启后首轮同步 /pool 即恢复

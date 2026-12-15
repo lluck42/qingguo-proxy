@@ -1,4 +1,3 @@
-	}
 package pool
 
 import (
@@ -105,7 +104,7 @@ func TestSweepRemovesExpired(t *testing.T) {
 }
 
 func TestMergeRefreshesDeadlineAndResetsFailures(t *testing.T) {
-	p, _ := newTestPool(t)
+	p := newTestPool(t)
 	p.merge([]model.ProxyIP{ipAt("10.0.0.1:1", time.Hour)})
 	p.ReportUse("10.0.0.1:1", false)
 	p.ReportUse("10.0.0.1:1", false)
