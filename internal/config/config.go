@@ -79,7 +79,7 @@ func DefaultPath() string {
 }
 
 // Load 读取 path 指定的 YAML 配置,未设置的字段填默认值。
-// key 可被环境变量 QGNET_KEY 覆盖,避免密钥写进文件。
+// key 可被环境变量 QGNET_KEY 覆盖,避免密钥写进文件;admin_addr 可被 ADMIN_ADDR 覆盖(Docker 部署用)。
 func Load(path string) (*Config, error) {
 	cfg := &Config{}
 	if path != "" {
@@ -146,6 +146,11 @@ func (c *Config) applyDefaults() {
 	}
 	if env := os.Getenv("QGNET_KEY"); env != "" {
 		c.Provider.Key = env
+	}
+	// 容器里监听 127.0.0.1 时端口映射不到宿主机:Docker 部署用环境变量把管理接口改绑 0.0.0.0,
+	// 仅本机访问由 compose 的端口映射(127.0.0.1:8081:8081)保证
+	if env := os.Getenv("ADMIN_ADDR"); env != "" {
+		c.Server.AdminAddr = env
 	}
 }
 

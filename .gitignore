@@ -1,9 +1,8 @@
-bin/
-data/
+/bin/
+/data/*
 /dist
 *.exe
 *.db
 *.log
 config.yaml
-dist/
 /qingguo-proxy

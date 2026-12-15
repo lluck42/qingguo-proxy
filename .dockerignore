@@ -1,0 +1,7 @@
+# 构建上下文只放源码:密钥和本地产物一律不进镜像
+config.yaml
+.git
+.zcode
+bin
+dist
+data

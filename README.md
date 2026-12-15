@@ -70,7 +70,7 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代
 | `pool.expire_margin` | 30s | 距 deadline 不足此值不再分配新请求 |
 | `checker.*` | - | 拨测开关/间隔/超时/URL/失败阈值/并发 |
 | `server.proxy_addr` | :8080 | 正向代理监听 |
-| `server.admin_addr` | 127.0.0.1:8081 | 状态接口,仅本机 |
+| `server.admin_addr` | 127.0.0.1:8081 | 状态接口,仅本机;环境变量 `ADMIN_ADDR` 可覆盖(Docker 部署用) |
 | `database.path` | data/proxy.db | SQLite 路径 |
 
 ## 管理接口
@@ -90,12 +90,35 @@ go test ./...
 - 单测覆盖:青果 JSON/时区解析、错误码分类、轮询均匀性、过期/熔断/恢复状态机、CONNECT 隧道与 HTTP 转发全链路(内置假上游代理 + 假青果 API)。
 - 时区:内嵌 `time/tzdata`,Windows 无系统时区库也能正确解析北京时间。
 
-## 服务器部署
+## 服务器部署(Docker Compose)
 
-Linux + systemd 守护进程一键部署见 [deploy/deploy.md](deploy/deploy.md),unit 文件为 [deploy/qingguo-proxy.service](deploy/qingguo-proxy.service)(自动重启、开机自启,日志默认进 journald)。Windows 上用 `.\build.ps1` 一键编译打包部署包。
+服务器上装好 Docker(含 compose 插件),把项目目录和 `config.yaml` 传上去即可:
+
+```bash
+# 1. 构建镜像并启动(进程挂了自动拉起;开机自启依赖 docker 服务本身开机自启)
+docker compose up -d --build
+
+# 2. 验证
+curl http://127.0.0.1:8081/stats
+curl -x http://127.0.0.1:8080 https://httpbin.org/ip
+```
+
+常用运维:
+
+```bash
+docker compose logs -f --tail 200   # 实时日志
+docker compose restart              # 改完 config.yaml 后重启生效
+docker compose up -d --build        # 更新版本:传上新代码后重新构建
+docker compose down                 # 停止并删除容器;数据卷保留(down -v 才会删)
+```
+
+- 镜像多阶段构建:编译用 `golang:1.25-alpine`,运行镜像只含二进制 + CA 根证书的 `alpine`,以非 root 用户运行。小内存(1G)机器上编译可能被 OOM 杀掉,可在本机 `docker compose build` 后 `docker save qingguo-proxy:latest | gzip > qingguo-proxy.tgz` 传上去 `docker load`。
+- `config.yaml` 只读挂载进容器,不打进镜像(`.dockerignore` 已排除);SQLite 在命名卷 `<项目名>_data` 里,重建容器不丢。
+- 管理接口在容器内由环境变量 `ADMIN_ADDR` 改绑 `0.0.0.0:8081`(容器里的 127.0.0.1 映射不出来),仅本机访问由 compose 的 `127.0.0.1:8081:8081` 端口映射保证,`config.yaml` 不用改。
 
 ## 注意事项
 
 - 网关本身无鉴权,`proxy_addr` 不要直接暴露公网;跨机器使用请配防火墙或前置鉴权。
+- compose 默认只把 8080/8081 发布到宿主机 `127.0.0.1`。要给其他机器用,把 `compose.yaml` 的代理端口改成 `"8080:8080"`;Docker 发布的端口不受 ufw 等防火墙管理,公网机器请在云安全组限制来源或只绑内网 IP。
 - 青果返回的 `server` 字段才是代理地址,`proxy_ip` 是真实出口 IP(已按此存储)。
 - 每分钟提取配额用尽时(`EXTRACT_LIMIT_EXCEEDED`)自动退避到下一分钟边界。
