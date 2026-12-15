@@ -264,6 +264,11 @@ func (p *Pool) sweepLoop(ctx context.Context) {
 			p.mu.Unlock()
 			if removed > 0 {
 				p.log.Info("清扫过期代理", "mem_removed", removed)
+				// 青果在 IP 过期后会补一个新的:立刻同步一次把它接上,
+				// 不等下一轮定时,避免池子短一截的空窗
+				if err := p.tickFetch(ctx); err != nil {
+					p.log.Warn("过期后补同步失败", "err", err)
+				}
 			}
 		}
 	}
