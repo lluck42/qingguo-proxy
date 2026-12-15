@@ -37,9 +37,7 @@ checker:
   fail_threshold: 3  # 连续失败次数达到即剔除(对真实流量失败计数同样生效)
   concurrency: 8
 
-server:
-  proxy_addr: ":8080"        # 正向代理监听(客户端设 HTTPS_PROXY 指向这里)
-  admin_addr: ":8081" # 管理/状态接口,仅本机
+# 监听端口写死在代码里,无需配置:正向代理 4321,管理/状态接口 4322
 
 database:
   path: data/proxy.db

@@ -14,10 +14,15 @@ type Config struct {
 	Provider Provider `yaml:"provider"`
 	Pool     Pool     `yaml:"pool"`
 	Checker  Checker  `yaml:"checker"`
-	Server   Server   `yaml:"server"`
 	Database Database `yaml:"database"`
 	Log      Log      `yaml:"log"`
 }
+
+// 监听地址写死,不进配置文件:ProxyAddr 正向代理,AdminAddr 管理/状态接口。
+const (
+	ProxyAddr = ":4321"
+	AdminAddr = ":4322"
+)
 
 type Provider struct {
 	APIURL   string        `yaml:"api_url"`
@@ -50,11 +55,6 @@ type Checker struct {
 	Concurrency   int           `yaml:"concurrency"`
 }
 
-type Server struct {
-	ProxyAddr string `yaml:"proxy_addr"` // 正向代理监听地址
-	AdminAddr string `yaml:"admin_addr"` // 管理/状态接口监听地址
-}
-
 type Database struct {
 	Path string `yaml:"path"`
 }
@@ -79,7 +79,7 @@ func DefaultPath() string {
 }
 
 // Load 读取 path 指定的 YAML 配置,未设置的字段填默认值。
-// key 可被环境变量 QGNET_KEY 覆盖,避免密钥写进文件;admin_addr 可被 ADMIN_ADDR 覆盖(Docker 部署用)。
+// key 可被环境变量 QGNET_KEY 覆盖,避免密钥写进文件。
 func Load(path string) (*Config, error) {
 	cfg := &Config{}
 	if path != "" {
@@ -132,12 +132,6 @@ func (c *Config) applyDefaults() {
 	if c.Checker.Concurrency <= 0 {
 		c.Checker.Concurrency = 8
 	}
-	if c.Server.ProxyAddr == "" {
-		c.Server.ProxyAddr = ":8080"
-	}
-	if c.Server.AdminAddr == "" {
-		c.Server.AdminAddr = "127.0.0.1:8081"
-	}
 	if c.Database.Path == "" {
 		c.Database.Path = "data/proxy.db"
 	}
@@ -146,11 +140,6 @@ func (c *Config) applyDefaults() {
 	}
 	if env := os.Getenv("QGNET_KEY"); env != "" {
 		c.Provider.Key = env
-	}
-	// 容器里监听 127.0.0.1 时端口映射不到宿主机:Docker 部署用环境变量把管理接口改绑 0.0.0.0,
-	// 仅本机访问由 compose 的端口映射(127.0.0.1:8081:8081)保证
-	if env := os.Getenv("ADMIN_ADDR"); env != "" {
-		c.Server.AdminAddr = env
 	}
 }
 

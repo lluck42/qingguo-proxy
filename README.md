@@ -3,9 +3,9 @@
 单二进制 Go 服务:定时从青果代理(按量提取)拉取短效代理 IP,维护带有效期的 IP 池(SQLite 持久化 + 主动拨测剔除),对外提供标准 HTTP 正向代理。客户端只需设置 `HTTPS_PROXY` 指向网关,出口流量自动经池内代理轮询转发。
 
 ```
-客户端 ──CONNECT/HTTP──▶ 网关(:8080)──轮询选择──▶ 池内上游代理(青果IP) ──▶ 目标站点
+客户端 ──CONNECT/HTTP──▶ 网关(:4321)──轮询选择──▶ 池内上游代理(青果IP) ──▶ 目标站点
                           ▲   │
-             /stats(:8081)│   ▼
+             /stats(:4322)│   ▼
                         SQLite(有效期/统计) + 拨测(定时经代理访问测试URL)
 ```
 
@@ -23,7 +23,7 @@ go run ./cmd/qingguo-proxy
 # 或直接跑编译好的: .\bin\qingguo-proxy.exe
 
 # 3. 使用
-curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代理
+curl -x http://127.0.0.1:4321 https://httpbin.org/ip   # 出口IP来自池内代理
 ```
 
 > **上游认证二选一**:
@@ -69,15 +69,14 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代
 | `pool.min_available` | 3 | 可用数低于此值触发补拉 |
 | `pool.expire_margin` | 30s | 距 deadline 不足此值不再分配新请求 |
 | `checker.*` | - | 拨测开关/间隔/超时/URL/失败阈值/并发 |
-| `server.proxy_addr` | :8080 | 正向代理监听 |
-| `server.admin_addr` | 127.0.0.1:8081 | 状态接口,仅本机;环境变量 `ADMIN_ADDR` 可覆盖(Docker 部署用) |
+| 监听端口(写死在代码里) | 4321 / 4322 | 正向代理 4321;状态接口 4322。配置文件里的 `server` 段不生效 |
 | `database.path` | data/proxy.db | SQLite 路径 |
 
 ## 管理接口
 
 ```bash
-curl http://127.0.0.1:8081/stats   # {"available_now":N,"unexpired":{"available":N,"dead":M}}
-curl http://127.0.0.1:8081/pool    # 每个IP的出口IP/地区/剩余有效期/成功率
+curl http://127.0.0.1:4322/stats   # {"available_now":N,"unexpired":{"available":N,"dead":M}}
+curl http://127.0.0.1:4322/pool    # 每个IP的出口IP/地区/剩余有效期/成功率
 ```
 
 ## 构建与测试
@@ -99,8 +98,8 @@ go test ./...
 docker compose up -d --build
 
 # 2. 验证
-curl http://127.0.0.1:8081/stats
-curl -x http://127.0.0.1:8080 https://httpbin.org/ip
+curl http://127.0.0.1:4322/stats
+curl -x http://127.0.0.1:4321 https://httpbin.org/ip
 ```
 
 常用运维:
@@ -114,11 +113,11 @@ docker compose down                 # 停止并删除容器;数据卷保留(down
 
 - 镜像多阶段构建:编译用 `golang:1.25-alpine`,运行镜像只含二进制 + CA 根证书的 `alpine`,以非 root 用户运行。小内存(1G)机器上编译可能被 OOM 杀掉,可在本机 `docker compose build` 后 `docker save qingguo-proxy:latest | gzip > qingguo-proxy.tgz` 传上去 `docker load`。
 - `config.yaml` 只读挂载进容器,不打进镜像(`.dockerignore` 已排除);SQLite 在命名卷 `<项目名>_data` 里,重建容器不丢。
-- 管理接口在容器内由环境变量 `ADMIN_ADDR` 改绑 `0.0.0.0:8081`(容器里的 127.0.0.1 映射不出来),仅本机访问由 compose 的 `127.0.0.1:8081:8081` 端口映射保证,`config.yaml` 不用改。
+- 监听端口写死在代码里:代理 4321、管理接口 4322,均监听所有网卡,`config.yaml` 无需(也不再支持)配置。
 
 ## 注意事项
 
 - 网关本身无鉴权,`proxy_addr` 不要直接暴露公网;跨机器使用请配防火墙或前置鉴权。
-- compose 默认只把 8080/8081 发布到宿主机 `127.0.0.1`。要给其他机器用,把 `compose.yaml` 的代理端口改成 `"8080:8080"`;Docker 发布的端口不受 ufw 等防火墙管理,公网机器请在云安全组限制来源或只绑内网 IP。
+- compose 默认把 4321/4322 发布到宿主机所有网卡,且 4321 没有鉴权。公网机器务必在云安全组限制来源,或把端口映射改成 `"127.0.0.1:4321:4321"` 只给本机用;Docker 发布的端口不受 ufw 等防火墙管理。
 - 青果返回的 `server` 字段才是代理地址,`proxy_ip` 是真实出口 IP(已按此存储)。
 - 每分钟提取配额用尽时(`EXTRACT_LIMIT_EXCEEDED`)自动退避到下一分钟边界。

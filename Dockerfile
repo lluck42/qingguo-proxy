@@ -25,5 +25,5 @@ COPY --from=build /out/qingguo-proxy /app/qingguo-proxy
 RUN mkdir -p /app/data && chown 10001:10001 /app/data
 USER 10001:10001
 WORKDIR /app
-EXPOSE 8080 8081
+EXPOSE 4321 4322
 ENTRYPOINT ["/app/qingguo-proxy"]

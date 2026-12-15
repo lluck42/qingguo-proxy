@@ -44,8 +44,8 @@ func main() {
 
 	log.Info("启动 https-proxy 网关",
 		"config", path,
-		"proxy_addr", cfg.Server.ProxyAddr,
-		"admin_addr", cfg.Server.AdminAddr,
+		"proxy_addr", config.ProxyAddr,
+		"admin_addr", config.AdminAddr,
 		"db", cfg.Database.Path,
 		"fetch_interval", cfg.Provider.Interval,
 		"num", cfg.Provider.Num)
@@ -95,11 +95,11 @@ func main() {
 		go func() { defer wg.Done(); ck.Run(ctx) }()
 	}
 
-	ps := server.NewProxyServer(pl, cfg.Server.ProxyAddr, cfg.Provider.AuthUser, cfg.Provider.AuthPass, log)
+	ps := server.NewProxyServer(pl, config.ProxyAddr, cfg.Provider.AuthUser, cfg.Provider.AuthPass, log)
 	wg.Add(1)
 	go func() { defer wg.Done(); ps.ListenAndServe(ctx) }()
 
-	as := server.NewAdminServer(st, pl, cfg.Server.AdminAddr, log)
+	as := server.NewAdminServer(st, pl, config.AdminAddr, log)
 	wg.Add(1)
 	go func() { defer wg.Done(); as.ListenAndServe(ctx) }()
 
@@ -109,7 +109,7 @@ func main() {
 		log.Info("上游认证模式:账密(网关连上游时自动携带 Proxy-Authorization,无需白名单)")
 	}
 	log.Info("网关已就绪")
-	log.Info("使用方式: curl -x http://127.0.0.1" + cfg.Server.ProxyAddr + " https://httpbin.org/ip")
+	log.Info("使用方式: curl -x http://127.0.0.1" + config.ProxyAddr + " https://httpbin.org/ip")
 
 	<-ctx.Done()
 	log.Info("收到退出信号,正在关闭...")

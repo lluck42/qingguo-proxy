@@ -6,28 +6,17 @@ import (
 	"testing"
 )
 
-// 环境变量 ADMIN_ADDR 覆盖 yaml 里的 admin_addr(Docker 部署用);未设置时保持 yaml 值。
-func TestAdminAddrEnvOverride(t *testing.T) {
+// 监听端口写死在代码里:config.yaml 里残留的 server 段不生效。
+func TestListenAddrsAreFixed(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(path, []byte("provider:\n  key: \"k\"\nserver:\n  admin_addr: \"127.0.0.1:8081\"\n"), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte("provider:\n  key: \"k\"\nserver:\n  proxy_addr: \":8080\"\n  admin_addr: \"127.0.0.1:8081\"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	t.Setenv("ADMIN_ADDR", "") // 不受外部环境污染
-	cfg, err := Load(path)
-	if err != nil {
+	if _, err := Load(path); err != nil {
 		t.Fatal(err)
 	}
-	if got := cfg.Server.AdminAddr; got != "127.0.0.1:8081" {
-		t.Fatalf("without env: admin_addr = %q, want 127.0.0.1:8081", got)
-	}
-
-	t.Setenv("ADMIN_ADDR", "0.0.0.0:8081")
-	cfg, err = Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := cfg.Server.AdminAddr; got != "0.0.0.0:8081" {
-		t.Fatalf("with env: admin_addr = %q, want 0.0.0.0:8081", got)
+	if ProxyAddr != ":4321" || AdminAddr != ":4322" {
+		t.Fatalf("listen addrs = %q / %q, want :4321 / :4322", ProxyAddr, AdminAddr)
 	}
 }
