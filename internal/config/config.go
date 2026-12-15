@@ -14,7 +14,6 @@ type Config struct {
 	Provider Provider `yaml:"provider"`
 	Pool     Pool     `yaml:"pool"`
 	Checker  Checker  `yaml:"checker"`
-	Database Database `yaml:"database"`
 	Log      Log      `yaml:"log"`
 }
 
@@ -53,10 +52,6 @@ type Checker struct {
 	URL           string        `yaml:"url"`
 	FailThreshold int           `yaml:"fail_threshold"` // 连续失败达阈值剔除
 	Concurrency   int           `yaml:"concurrency"`
-}
-
-type Database struct {
-	Path string `yaml:"path"`
 }
 
 type Log struct {
@@ -131,9 +126,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Checker.Concurrency <= 0 {
 		c.Checker.Concurrency = 8
-	}
-	if c.Database.Path == "" {
-		c.Database.Path = "data/proxy.db"
 	}
 	if c.Log.Level == "" {
 		c.Log.Level = "info"

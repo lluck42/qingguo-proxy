@@ -184,16 +184,37 @@ func (c *Client) FetchNum(ctx context.Context, num int) ([]model.ProxyIP, error)
 	}
 	q := c.authQuery()
 	q.Set("num", fmt.Sprintf("%d", num))
+	if c.distinct {
+		q.Set("distinct", "true")
+	}
+	c.setFilters(q)
+	return c.get(ctx, q)
+}
+
+// FetchAvailable 调 /pool 取青果侧维护的"当前可用 IP 列表":同样支持 num 与地区筛选,
+// 已提取的 IP 在生命周期内可重复返回,不额外占通道。num<=0 用构造时的默认值。
+func (c *Client) FetchAvailable(ctx context.Context, num int) ([]model.ProxyIP, error) {
+	if num <= 0 {
+		num = c.num
+	}
+	q := c.authQuery()
+	q.Set("num", fmt.Sprintf("%d", num))
+	c.setFilters(q)
+	return c.get(ctx, q)
+}
+
+// setFilters 地区/运营商筛选,配置了才带。
+func (c *Client) setFilters(q url.Values) {
 	if c.area != "" {
 		q.Set("area", c.area)
 	}
 	if c.isp != 0 {
 		q.Set("isp", fmt.Sprintf("%d", c.isp))
 	}
-	if c.distinct {
-		q.Set("distinct", "true")
-	}
+}
 
+// get 发请求并解析,deadline 统一转成 UTC。
+func (c *Client) get(ctx context.Context, q url.Values) ([]model.ProxyIP, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.apiURL+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)

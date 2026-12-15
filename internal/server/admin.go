@@ -8,19 +8,17 @@ import (
 	"time"
 
 	"https-proxy/internal/pool"
-	"https-proxy/internal/store"
 )
 
 // AdminServer 本机管理接口:/stats 池概况,/pool IP 明细。
 type AdminServer struct {
-	st   *store.Store
 	pl   *pool.Pool
 	log  *slog.Logger
 	srv  *http.Server
 }
 
-func NewAdminServer(st *store.Store, pl *pool.Pool, addr string, log *slog.Logger) *AdminServer {
-	a := &AdminServer{st: st, pl: pl, log: log}
+func NewAdminServer(pl *pool.Pool, addr string, log *slog.Logger) *AdminServer {
+	a := &AdminServer{pl: pl, log: log}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/stats", a.handleStats)
 	mux.HandleFunc("/pool", a.handlePool)
@@ -48,11 +46,7 @@ func (a *AdminServer) ListenAndServe(ctx context.Context) error {
 
 func (a *AdminServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	now := time.Now()
-	counts, err := a.st.CountByStatus(now)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
+	counts := a.pl.CountByStatus(now)
 	out := map[string]any{
 		"time":          now.Format(time.RFC3339),
 		"available_now": a.pl.AvailableCount(),
@@ -71,12 +65,7 @@ func (a *AdminServer) handleStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *AdminServer) handlePool(w http.ResponseWriter, r *http.Request) {
-	rows, err := a.st.ListUnexpired(time.Now())
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	writeJSON(w, rows)
+	writeJSON(w, a.pl.ListUnexpired(time.Now()))
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -16,8 +16,7 @@ import (
 	"https-proxy/internal/config"
 	"https-proxy/internal/pool"
 	"https-proxy/internal/provider"
-	"https-proxy/internal/server"
-	"https-proxy/internal/store"
+		"https-proxy/internal/server"
 )
 
 func main() {
@@ -46,22 +45,14 @@ func main() {
 		"config", path,
 		"proxy_addr", config.ProxyAddr,
 		"admin_addr", config.AdminAddr,
-		"db", cfg.Database.Path,
 		"fetch_interval", cfg.Provider.Interval,
 		"num", cfg.Provider.Num)
-
-	st, err := store.Open(cfg.Database.Path)
-	if err != nil {
-		log.Error("打开数据库失败", "err", err)
-		os.Exit(1)
-	}
-	defer st.Close()
 
 	channelMode := cfg.Provider.Mode == "channel"
 	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key, cfg.Provider.Num,
 		cfg.Provider.Area, cfg.Provider.ISP, channelMode, cfg.Provider.DefaultTTL).
 		WithPwd(cfg.Provider.AuthPass)
-	pl := pool.New(st, pc, pool.Config{
+	pl := pool.New(pc, pool.Config{
 		FetchInterval:    cfg.Provider.Interval,
 		MinAvailable:     cfg.Pool.MinAvailable,
 		ExpireMargin:     cfg.Pool.ExpireMargin,
@@ -99,7 +90,7 @@ func main() {
 	wg.Add(1)
 	go func() { defer wg.Done(); ps.ListenAndServe(ctx) }()
 
-	as := server.NewAdminServer(st, pl, config.AdminAddr, log)
+	as := server.NewAdminServer(pl, config.AdminAddr, log)
 	wg.Add(1)
 	go func() { defer wg.Done(); as.ListenAndServe(ctx) }()
 
