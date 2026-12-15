@@ -18,7 +18,6 @@ type Config struct {
 	FetchInterval time.Duration // 常规提取间隔
 	MinAvailable  int           // 可用数低于此值触发补拉
 	ExpireMargin  time.Duration // 距 deadline 不足此值不再选用
-	FailThreshold int           // 连续失败达阈值剔除
 
 	// 通道提取模式:每轮以 /pool 返回的可用列表为准同步本地池
 	ChannelMode      bool
@@ -294,52 +293,26 @@ func (p *Pool) ReportUse(server string, ok bool) { p.report(server, ok, false) }
 // ReportCheck 上报一次主动拨测结果。
 func (p *Pool) ReportCheck(server string, ok bool) { p.report(server, ok, true) }
 
+// report 只记录成功/失败次数供 /pool 展示。不做熔断:青果返回且未过期的 IP 一律视为可用,
+// 坏 IP 由青果侧回收(下轮同步时从池中移除),不因失败次数在本地剔除。
 func (p *Pool) report(server string, ok bool, fromChecker bool) {
-	type outcome struct {
-		failCount  int
-		status     string
-		transition string
-	}
-
-	var res *outcome
 	p.mu.Lock()
-	if e, exists := p.entries[server]; exists {
-		o := &outcome{}
-		if fromChecker {
-			e.lastCheck = time.Now()
-		} else {
-			e.lastUsed = time.Now()
-		}
-		if ok {
-			e.success++
-			if e.failCount > 0 || e.ip.Status == model.StatusDead {
-				e.failCount = 0
-				if e.ip.Status == model.StatusDead {
-					e.ip.Status = model.StatusAvailable
-					o.transition = model.StatusAvailable
-				}
-			}
-		} else {
-			e.fail++
-			e.failCount++
-			if e.failCount >= p.cfg.FailThreshold && e.ip.Status != model.StatusDead {
-				e.ip.Status = model.StatusDead
-				o.transition = model.StatusDead
-			}
-		}
-		o.failCount = e.failCount
-		o.status = e.ip.Status
-		res = o
-	}
-	p.mu.Unlock()
-	if res == nil {
+	defer p.mu.Unlock()
+	e, exists := p.entries[server]
+	if !exists {
 		return
 	}
-
-	if res.transition == model.StatusDead {
-		p.log.Warn("代理连续失败已剔除", "server", server, "threshold", p.cfg.FailThreshold)
-	} else if res.transition == model.StatusAvailable {
-		p.log.Info("代理恢复可用", "server", server)
+	if fromChecker {
+		e.lastCheck = time.Now()
+	} else {
+		e.lastUsed = time.Now()
+	}
+	if ok {
+		e.success++
+		e.failCount = 0
+	} else {
+		e.fail++
+		e.failCount++
 	}
 }
 

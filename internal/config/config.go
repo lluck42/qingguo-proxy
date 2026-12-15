@@ -50,7 +50,6 @@ type Checker struct {
 	Interval      time.Duration `yaml:"interval"`
 	Timeout       time.Duration `yaml:"timeout"`
 	URL           string        `yaml:"url"`
-	FailThreshold int           `yaml:"fail_threshold"` // 连续失败达阈值剔除
 	Concurrency   int           `yaml:"concurrency"`
 }
 
@@ -120,9 +119,6 @@ func (c *Config) applyDefaults() {
 	}
 	if c.Checker.URL == "" {
 		c.Checker.URL = "https://www.baidu.com"
-	}
-	if c.Checker.FailThreshold <= 0 {
-		c.Checker.FailThreshold = 3
 	}
 	if c.Checker.Concurrency <= 0 {
 		c.Checker.Concurrency = 8

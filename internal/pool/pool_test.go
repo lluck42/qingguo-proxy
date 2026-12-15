@@ -21,7 +21,6 @@ func newTestPool(t *testing.T) *Pool {
 		FetchInterval: time.Minute,
 		MinAvailable:  3,
 		ExpireMargin:  30 * time.Second,
-		FailThreshold: 3,
 	}
 	return New(nil, cfg, slog.Default())
 }
@@ -73,23 +72,25 @@ func TestPickSkipsExpiringSoon(t *testing.T) {
 	}
 }
 
-func TestReportUseDeadThenRevive(t *testing.T) {
+// 不做熔断:失败只计数,不影响分配。
+func TestReportUseKeepsAvailable(t *testing.T) {
 	p := newTestPool(t)
 	seed(t, p, ipAt("10.0.0.1:1", time.Hour))
 
-	for i := 0; i < 3; i++ {
+	for i := 0; i < 5; i++ {
 		p.ReportUse("10.0.0.1:1", false)
 	}
-	if _, ok := p.Pick(); ok {
-		t.Fatal("proxy should be dead after 3 consecutive failures")
+	if s, ok := p.Pick(); !ok || s != "10.0.0.1:1" {
+		t.Fatalf("proxy should stay pickable after failures, got %q ok=%v", s, ok)
 	}
-	if got := p.CountByStatus(time.Now())[model.StatusDead]; got != 1 {
-		t.Fatalf("dead count = %d, want 1", got)
+	view := p.ListUnexpired(time.Now())
+	if len(view) != 1 || view[0].Status != model.StatusAvailable || view[0].FailCount != 5 || view[0].FailTotal != 5 {
+		t.Fatalf("view = %+v, want available with 5 failures", view)
 	}
 
 	p.ReportUse("10.0.0.1:1", true)
-	if s, ok := p.Pick(); !ok || s != "10.0.0.1:1" {
-		t.Fatalf("proxy should revive on success, got %q ok=%v", s, ok)
+	if view := p.ListUnexpired(time.Now()); view[0].SuccessCount != 1 || view[0].FailCount != 0 {
+		t.Fatalf("after success view = %+v, want 1 success and consecutive failures reset", view)
 	}
 }
 
@@ -164,7 +165,6 @@ func TestChannelModeSyncFromPool(t *testing.T) {
 		FetchInterval: time.Minute,
 		MinAvailable:  1,
 		ExpireMargin:  5 * time.Second,
-		FailThreshold: 3,
 		ChannelMode:   true,
 		MaxFetch:      2,
 	}, slog.Default())

@@ -3,10 +3,9 @@ package model
 
 import "time"
 
-// IP 状态:available(可用) / dead(连续失败被剔除)
+// IP 状态:只有 available,不做失败剔除
 const (
 	StatusAvailable = "available"
-	StatusDead      = "dead"
 )
 
 // ProxyIP 池中一个上游代理。Server 为青果返回的代理地址 ip:port,是唯一标识。

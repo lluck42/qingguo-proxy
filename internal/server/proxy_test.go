@@ -118,7 +118,6 @@ func newTestStack(t *testing.T, upstreamAddr, authUser, authPass string) (gwAddr
 		FetchInterval: time.Minute,
 		MinAvailable:  1,
 		ExpireMargin:  5 * time.Second,
-		FailThreshold: 3,
 	}, log)
 	go pl.Run(t.Context())
 

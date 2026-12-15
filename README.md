@@ -1,6 +1,6 @@
 # https-proxy — HTTPS 代理池网关
 
-单二进制 Go 服务:定时从青果代理拉取短效代理 IP,在内存中维护带有效期的 IP 池(过期清扫 + 失败熔断),对外提供标准 HTTP 正向代理。客户端只需设置 `HTTPS_PROXY` 指向网关,出口流量自动经池内代理轮询转发。
+单二进制 Go 服务:定时从青果代理拉取短效代理 IP,在内存中维护带有效期的 IP 池(过期清扫),对外提供标准 HTTP 正向代理。客户端只需设置 `HTTPS_PROXY` 指向网关,出口流量自动经池内代理轮询转发。
 
 ```
 客户端 ──CONNECT/HTTP──▶ 网关(:4321)──轮询选择──▶ 池内上游代理(青果IP) ──▶ 目标站点
@@ -37,8 +37,8 @@ curl -x http://127.0.0.1:4321 https://httpbin.org/ip   # 出口IP来自池内代
 | 组件 | 职责 |
 |---|---|
 | provider | 调青果 API 提取 IP;`deadline`(北京时间)转 UTC;识别限频/通道占满/key 失效等错误码;`/channels` 查通道占用 |
-| pool | 内存池为权威状态(不落盘):轮询选择(固定顺序保证均匀)、过期清扫(每10s,留 30s 余量)、低水位补拉(仍受提取间隔节流)、失败熔断/恢复 |
-| checker | 定时经每个代理 GET 测试 URL,连续失败达阈值剔除路由,恢复成功自动回池 |
+| pool | 内存池为权威状态(不落盘):轮询选择(固定顺序保证均匀)、过期清扫(每10s,留 30s 余量)、低水位补拉(仍受提取间隔节流)。不做失败剔除:失败只计数供展示,坏 IP 由青果侧回收 |
+| checker | 定时经每个代理 GET 测试 URL,结果只计入统计 |
 | server | CONNECT 隧道手写实现(Hijack + 双向透传);普通 HTTP 经 `http.Transport` 转发(按 上游×目标host 复用连接);失败自动换下一个上游重试一次 |
 
 ### 两种提取模式(provider.mode)
@@ -50,12 +50,10 @@ curl -x http://127.0.0.1:4321 https://httpbin.org/ip   # 出口IP来自池内代
 ### 生命周期
 
 ```
-提取(定时+低水位补拉/通道空闲补齐) ──▶ available ──deadline到──▶ expired(剔除)
-                                │  ▲
-                        连续失败≥3│  │拨测/使用成功
-                                ▼  │
-                              dead ──→ 代理商重新分配(deadline更新)─→ available
+同步(定时+低水位补拉) ──▶ available ──deadline到 或 青果回收──▶ 剔除
 ```
+
+IP 只有一种状态 `available`:失败次数再多也不会在本地被剔除,只要青果仍返回它且未过期就继续参与轮询。
 
 ## 配置说明(config.yaml)
 
@@ -67,13 +65,13 @@ curl -x http://127.0.0.1:4321 https://httpbin.org/ip   # 出口IP来自池内代
 | `provider.interval` | 30s | 提取间隔;须满足 60次/分钟 API 限制与套餐每分钟配额 |
 | `pool.min_available` | 3 | 可用数低于此值触发补拉 |
 | `pool.expire_margin` | 30s | 距 deadline 不足此值不再分配新请求 |
-| `checker.*` | - | 拨测开关/间隔/超时/URL/失败阈值/并发 |
+| `checker.*` | - | 拨测开关/间隔/超时/URL/并发 |
 | 监听端口(写死在代码里) | 4321 / 4322 | 正向代理 4321;状态接口 4322。配置文件里的 `server` 段不生效 |
 
 ## 管理接口
 
 ```bash
-curl http://127.0.0.1:4322/stats   # {"available_now":N,"unexpired":{"available":N,"dead":M}}
+curl http://127.0.0.1:4322/stats   # {"available_now":N,"unexpired":{"available":N}}
 curl http://127.0.0.1:4322/pool    # 每个IP的出口IP/地区/剩余有效期/成功率
 ```
 
@@ -84,7 +82,7 @@ go build -o bin/qingguo-proxy.exe ./cmd/qingguo-proxy
 go test ./...
 ```
 
-- 单测覆盖:青果 JSON/时区解析、错误码分类、轮询均匀性、过期/熔断/恢复状态机、CONNECT 隧道与 HTTP 转发全链路(内置假上游代理 + 假青果 API)。
+- 单测覆盖:青果 JSON/时区解析、错误码分类、轮询均匀性、过期清扫、通道模式列表同步、CONNECT 隧道与 HTTP 转发全链路(内置假上游代理 + 假青果 API)。
 - 时区:内嵌 `time/tzdata`,Windows 无系统时区库也能正确解析北京时间。
 
 ## 服务器部署(Docker Compose)

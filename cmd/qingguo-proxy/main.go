@@ -56,7 +56,6 @@ func main() {
 		FetchInterval:    cfg.Provider.Interval,
 		MinAvailable:     cfg.Pool.MinAvailable,
 		ExpireMargin:     cfg.Pool.ExpireMargin,
-		FailThreshold:    cfg.Checker.FailThreshold,
 		ChannelMode:      channelMode,
 		ChannelsFallback: cfg.Provider.Channels,
 		MaxFetch:         cfg.Provider.Num,
