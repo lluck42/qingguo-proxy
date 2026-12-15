@@ -80,6 +80,33 @@ func TestFetchParsesResponse(t *testing.T) {
 	}
 }
 
+// 提取接口配置了 pwd 时必须带上,没配置则只带 key。
+func TestPwdParam(t *testing.T) {
+	var gotPwd, gotKey []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotKey = r.URL.Query()["key"]
+		gotPwd = r.URL.Query()["pwd"]
+		_, _ = w.Write([]byte(`{"code":"SUCCESS","data":[],"request_id":"r"}`))
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "k1", 1, "", 0, false, 0)
+	if _, err := c.FetchNum(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotPwd) != 0 || len(gotKey) != 1 || gotKey[0] != "k1" {
+		t.Fatalf("without pwd: key=%v pwd=%v", gotKey, gotPwd)
+	}
+
+	c.WithPwd("secret")
+	if _, err := c.FetchNum(context.Background(), 0); err != nil {
+		t.Fatal(err)
+	}
+	if len(gotPwd) != 1 || gotPwd[0] != "secret" {
+		t.Fatalf("with pwd: pwd=%v", gotPwd)
+	}
+}
+
 func TestChannelsAndDistinct(t *testing.T) {
 	var gotPaths []string
 	var gotDistinct []string

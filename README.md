@@ -63,7 +63,7 @@ curl -x http://127.0.0.1:8080 https://httpbin.org/ip   # 出口IP来自池内代
 | 键 | 默认 | 说明 |
 |---|---|---|
 | `provider.key` | - | 青果 key;写入 config.yaml 即可,环境变量 `QGNET_KEY` 可选覆盖 |
-| `provider.auth_user` / `auth_pass` | "" | 上游代理账密认证(青果"账密模式");白名单模式留空 |
+| `provider.auth_user` / `auth_pass` | "" | 上游代理账密认证(青果 Authkey/Authpwd);白名单模式留空。`auth_pass` 同时作为提取接口的 `pwd` 参数,青果要求提取带 pwd 时必须填 |
 | `provider.num` | 5 | 每次提取个数 |
 | `provider.interval` | 30s | 提取间隔;须满足 60次/分钟 API 限制与套餐每分钟配额 |
 | `pool.min_available` | 3 | 可用数低于此值触发补拉 |

@@ -96,6 +96,23 @@ type Client struct {
 	distinct   bool          // true: 不提取已在用的 IP(通道模式填充空闲通道用)
 	defaultTTL time.Duration // 资源无 deadline 字段时(如 tunpool 隧道型)的假定有效期
 	http       *http.Client
+
+	pwd string // 提取接口的 pwd 参数(青果 Authpwd);空则不带
+}
+
+// WithPwd 设置提取接口的 pwd 参数,不设则请求只带 key。
+func (c *Client) WithPwd(pwd string) *Client {
+	c.pwd = pwd
+	return c
+}
+
+// authQuery 提取/查通道接口的公共鉴权参数:key 必带,pwd 配置了才带。
+func (c *Client) authQuery() url.Values {
+	q := url.Values{"key": {c.key}}
+	if c.pwd != "" {
+		q.Set("pwd", c.pwd)
+	}
+	return q
 }
 
 func New(apiURL, key string, num int, area string, isp int, distinct bool, defaultTTL time.Duration) *Client {
@@ -139,7 +156,7 @@ func (c *Client) Channels(ctx context.Context) (total, idle int, err error) {
 	if u == "" {
 		return 0, 0, fmt.Errorf("invalid api_url, cannot derive /channels")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+url.Values{"key": {c.key}}.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+c.authQuery().Encode(), nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("build request: %w", err)
 	}
@@ -165,8 +182,7 @@ func (c *Client) FetchNum(ctx context.Context, num int) ([]model.ProxyIP, error)
 	if num <= 0 {
 		num = c.num
 	}
-	q := url.Values{}
-	q.Set("key", c.key)
+	q := c.authQuery()
 	q.Set("num", fmt.Sprintf("%d", num))
 	if c.area != "" {
 		q.Set("area", c.area)
