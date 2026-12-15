@@ -106,6 +106,13 @@ func (s *Store) SweepExpired(now time.Time) (int64, error) {
 	return res.RowsAffected, res.Error
 }
 
+// DeleteExpiredBefore 物理删除 deadline 早于 cutoff 的记录,返回删除行数。
+// 过期记录只标记不删会越积越多,定期清理把库大小控制在最近一段时间的量级。
+func (s *Store) DeleteExpiredBefore(cutoff time.Time) (int64, error) {
+	res := s.db.Where("deadline < ?", cutoff).Delete(&model.ProxyIP{})
+	return res.RowsAffected, res.Error
+}
+
 // LoadByStatus 读取指定状态的代理(内存池启动加载用)。
 func (s *Store) LoadByStatus(status string) ([]model.ProxyIP, error) {
 	var out []model.ProxyIP

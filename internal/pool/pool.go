@@ -21,10 +21,13 @@ type Config struct {
 	FailThreshold int           // 连续失败达阈值剔除
 
 	// 通道提取模式:每轮先查 /channels,空闲>0 才提取,空了直接跳过
-	ChannelMode     bool
+	ChannelMode      bool
 	ChannelsFallback int // 通道总数兜底值(/channels 失败时用);0=无兜底
 	MaxFetch         int // 单次提取上限(固定模式的每轮数量)
 }
+
+// expiredKeep 过期记录在库里保留的时长,超过即物理删除
+const expiredKeep = 7 * 24 * time.Hour
 
 type entry struct {
 	ip        model.ProxyIP
@@ -277,6 +280,12 @@ func (p *Pool) sweepLoop(ctx context.Context) {
 				p.log.Warn("数据库过期清扫失败", "err", err)
 			} else if n > 0 {
 				p.log.Info("数据库标记过期", "db_rows", n)
+			}
+			// 过期记录只标记不删会越积越多:清掉过期超过 7 天的,只留最近一段
+			if n, err := p.st.DeleteExpiredBefore(now.Add(-expiredKeep)); err != nil {
+				p.log.Warn("数据库清理过期记录失败", "err", err)
+			} else if n > 0 {
+				p.log.Info("数据库清理过期记录", "db_rows", n, "older_than", expiredKeep)
 			}
 		}
 	}
