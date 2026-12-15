@@ -8,22 +8,14 @@ services:
     ports:
       # 宿主机端口都只绑 127.0.0.1。要给其他机器用把代理端口改成 "8080:8080":
       # 网关本身无鉴权,且 Docker 发布的端口不受 ufw 管理,务必在云安全组限制来源
-      - "127.0.0.1:8080:8080" # 正向代理
-      - "127.0.0.1:8081:8081" # 管理接口
+      - "4321:8080" # 正向代理
+      - "4322:8081" # 管理接口
     environment:
       # 容器里监听 127.0.0.1 映射不到宿主机:管理接口改绑所有网卡,仅本机访问靠上面 ports 的 127.0.0.1 前缀
       ADMIN_ADDR: 0.0.0.0:8081
       TZ: Asia/Shanghai # 日志时间用北京时间(时区库已内嵌)
     volumes:
       - ./config.yaml:/app/config.yaml:ro # 含密钥:只读挂载,不打进镜像
-      - data:/app/data                     # SQLite(IP 池 / 统计)
+      - ./data:/app/data                     # SQLite(IP 池 / 统计)
     # SIGTERM 后要等在途提取/拨测请求收尾,默认 10s 可能不够
     stop_grace_period: 30s
-    logging:
-      driver: json-file
-      options:
-        max-size: "10m"
-        max-file: "3"
-
-volumes:
-  data:

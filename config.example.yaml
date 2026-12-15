@@ -1,36 +1,48 @@
-# 复制为 config.yaml 并填入真实密钥(config.yaml 已被 .gitignore 排除)
+# https-proxy 网关配置
+# 密钥直接写在本文件即可(文件已在 .gitignore 中,不会被提交);
+# 环境变量 QGNET_KEY 仍可覆盖下面的 key(可选,不设就读本文件)
 
 provider:
-  api_url: https://share.proxy.qg.net/pool   # 通道提取用 /pool;均匀提取用 /get
-  key: ""            # 青果按量提取 key
-  # 上游代理认证方式(二选一):
-  #   账密认证:填下面两项
-  #   白名单认证:留空,并把本机公网 IP 加入青果后台白名单
-  auth_user: "52A65C55"
-  auth_pass: "8B30023C50DC"
-  num: 5
-  interval: 30s
-  area: ""
-  isp: 2
+  api_url: https://share.proxy.qg.net/pool   # 通道提取官方接口(客服推荐);备选 /get
+  key: ""      # 青果按量提取 key
+  # 提取模式:channel=通道提取(推荐,按空闲通道自动补齐,通道满不浪费调用);
+  #           留空=固定节奏(每 interval 提 num 个)
+  mode: channel
+  channels: 0          # 通道总数;0=自动调 /channels 查询(推荐)
+  # ==================== 上游认证方式(二选一) ====================
+  # 【当前使用:白名单认证】下面两项保持留空;
+  #   TODO: 把部署服务器的公网 IP 加入青果后台的代理产品白名单
+  #   注意:公网 IP 变动后要同步更新白名单,否则上游拨号被拒(日志报 407)
+  #
+  # 【如需改用账密认证】把后台的 Authkey 填到 auth_user、Authpwd 填到
+  #   auth_pass(两项必须成对填写,只填一个启动会报错),网关连上游时
+  #   自动带 Proxy-Authorization,且无需再维护白名单
+  # ==============================================================
+  auth_user: ""
+  auth_pass: ""
+  num: 2             # 单次提取上限;设2可错峰:同批IP不同时过期,避免整池同刻清空的503空窗
+  interval: 30s      # 提取间隔;需满足 60 次/分钟限制与套餐每分钟配额
+  area: ""           # 按地区提取,如 "350500,330700";留空不筛选
+  isp: 0             # 0不筛选 1电信 2移动 3联通
 
 pool:
-  min_available: 1
-  expire_margin: 30s
+  min_available: 1   # 可用数低于此值触发补拉(仍受 interval 节流)
+  expire_margin: 30s # 距 deadline 不足此值不再分配给新请求
 
 checker:
-  enabled: true
+  enabled: false     # 已关闭:改由真实流量失败计数剔除坏IP(连败3次),避免拨测误杀整池
   interval: 30s
-  timeout: 5s
+  timeout: 8s
   url: https://www.baidu.com
-  fail_threshold: 3
+  fail_threshold: 3  # 连续失败次数达到即剔除(对真实流量失败计数同样生效)
   concurrency: 8
 
 server:
-  proxy_addr: ":8080"
-  admin_addr: "127.0.0.1:8081"
+  proxy_addr: ":8080"        # 正向代理监听(客户端设 HTTPS_PROXY 指向这里)
+  admin_addr: ":8081" # 管理/状态接口,仅本机
 
 database:
   path: data/proxy.db
 
 log:
-  level: info
+  level: info        # debug | info | warn | error
