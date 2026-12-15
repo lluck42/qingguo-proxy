@@ -108,11 +108,11 @@ curl -x http://127.0.0.1:4321 https://httpbin.org/ip
 docker compose logs -f --tail 200   # 实时日志
 docker compose restart              # 改完 config.yaml 后重启生效
 docker compose up -d --build        # 更新版本:传上新代码后重新构建
-docker compose down                 # 停止并删除容器;数据卷保留(down -v 才会删)
+docker compose down                 # 停止并删除容器(IP 池记录随之清空,重启后重新提取)
 ```
 
 - 镜像多阶段构建:编译用 `golang:1.25-alpine`,运行镜像只含二进制 + CA 根证书的 `alpine`,以非 root 用户运行。小内存(1G)机器上编译可能被 OOM 杀掉,可在本机 `docker compose build` 后 `docker save qingguo-proxy:latest | gzip > qingguo-proxy.tgz` 传上去 `docker load`。
-- `config.yaml` 只读挂载进容器,不打进镜像(`.dockerignore` 已排除);SQLite 在命名卷 `<项目名>_data` 里,重建容器不丢。
+- `config.yaml` 只读挂载进容器,不打进镜像(`.dockerignore` 已排除)。SQLite(`data/proxy.db`)存在容器内部,不挂载宿主机目录:重建容器后重新提取 IP 即可;如需保留,挂载目录后要先 `chown -R 10001:10001`,否则容器内无写权限、启动报 `unable to open database file`。
 - 监听端口写死在代码里:代理 4321、管理接口 4322,均监听所有网卡,`config.yaml` 无需(也不再支持)配置。
 
 ## 注意事项
