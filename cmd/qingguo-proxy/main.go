@@ -45,25 +45,17 @@ func main() {
 		"config", path,
 		"proxy_addr", config.ProxyAddr,
 		"admin_addr", config.AdminAddr,
-		"fetch_interval", cfg.Provider.Interval,
-		"num", cfg.Provider.Num)
+		"max_ips", cfg.Pool.MaxIPs)
 
-	channelMode := cfg.Provider.Mode == "channel"
-	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key, cfg.Provider.Num,
-		cfg.Provider.Area, cfg.Provider.ISP, channelMode, cfg.Provider.DefaultTTL).
+	pc := provider.New(cfg.Provider.APIURL, cfg.Provider.Key,
+		cfg.Provider.Area, cfg.Provider.ISP, cfg.Provider.DefaultTTL).
 		WithPwd(cfg.Provider.AuthPass)
 	pl := pool.New(pc, pool.Config{
-		FetchInterval:    cfg.Provider.Interval,
-		MinAvailable:     cfg.Pool.MinAvailable,
-		ExpireMargin:     cfg.Pool.ExpireMargin,
-		ChannelMode:      channelMode,
-		ChannelsFallback: cfg.Provider.Channels,
-		MaxFetch:         cfg.Provider.Num,
+		MaxIPs:       cfg.Pool.MaxIPs,
+		ExpireMargin: cfg.Pool.ExpireMargin,
 	}, log)
 
-	if channelMode {
-		log.Info("提取模式:通道提取(按空闲通道自动补齐,通道满时跳过提取)")
-	}
+	log.Info("提取模式:按量提取(无流量不提取;有请求时一次补满到 max_ips,连接分给最闲的 IP,IP 到期不补)")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

@@ -25,7 +25,7 @@ var beijingLoc = func() *time.Location {
 	return loc
 }()
 
-// 提取配额/API 频率类错误:等待下一分钟重试即可。
+// 提取配额/API 频率类错误:等待后重试即可。
 const (
 	CodeRequestLimit   = "REQUEST_LIMIT_EXCEEDED"
 	CodeExtractLimit   = "EXTRACT_LIMIT_EXCEEDED"
@@ -33,7 +33,6 @@ const (
 	CodeInvalidKey     = "INVALID_KEY"
 	CodeUnavailableKey = "UNAVAILABLE_KEY"
 	CodeKeyBlock       = "KEY_BLOCK"
-	CodeNoChannel      = "NO_AVAILABLE_CHANNEL"
 )
 
 // APIError 青果接口返回的非 SUCCESS 状态。
@@ -53,13 +52,6 @@ func IsRateLimited(err error) bool {
 		return false
 	}
 	return ae.Code == CodeRequestLimit || ae.Code == CodeExtractLimit
-}
-
-// IsChannelExhausted 通道提取套餐的在线 IP 数达到上限,
-// 等已有 IP 过期释放通道后自动恢复,无需人工干预。
-func IsChannelExhausted(err error) bool {
-	ae, ok := err.(*APIError)
-	return ok && ae.Code == CodeNoChannel
 }
 
 // IsFatalAuth key 无效/被封,人工介入才有意义。
@@ -90,10 +82,8 @@ type qgResponse struct {
 type Client struct {
 	apiURL     string
 	key        string
-	num        int
 	area       string
 	isp        int
-	distinct   bool          // true: 不提取已在用的 IP(通道模式填充空闲通道用)
 	defaultTTL time.Duration // 资源无 deadline 字段时(如 tunpool 隧道型)的假定有效期
 	http       *http.Client
 
@@ -106,7 +96,7 @@ func (c *Client) WithPwd(pwd string) *Client {
 	return c
 }
 
-// authQuery 提取/查通道接口的公共鉴权参数:key 必带,pwd 配置了才带。
+// authQuery 提取接口的鉴权参数:key 必带,pwd 配置了才带。
 func (c *Client) authQuery() url.Values {
 	q := url.Values{"key": {c.key}}
 	if c.pwd != "" {
@@ -115,90 +105,29 @@ func (c *Client) authQuery() url.Values {
 	return q
 }
 
-func New(apiURL, key string, num int, area string, isp int, distinct bool, defaultTTL time.Duration) *Client {
+func New(apiURL, key string, area string, isp int, defaultTTL time.Duration) *Client {
 	if defaultTTL <= 0 {
 		defaultTTL = 5 * time.Minute
 	}
 	return &Client{
 		apiURL:     apiURL,
 		key:        key,
-		num:        num,
 		area:       area,
 		isp:        isp,
-		distinct:   distinct,
 		defaultTTL: defaultTTL,
 		http:       &http.Client{Timeout: 10 * time.Second},
 	}
 }
 
-// channelsURL 由提取接口地址推导:/get → /channels(同域名)
-func (c *Client) channelsURL() string {
-	u, err := url.Parse(c.apiURL)
-	if err != nil {
-		return ""
-	}
-	u.Path = "/channels"
-	return u.String()
-}
-
-type channelsResponse struct {
-	Code      string `json:"code"`
-	RequestID string `json:"request_id"`
-	Data      struct {
-		Total int `json:"total"`
-		Idle  int `json:"idle"`
-	} `json:"data"`
-}
-
-// Channels 查询通道提取套餐的通道总数与空闲数。
-func (c *Client) Channels(ctx context.Context) (total, idle int, err error) {
-	u := c.channelsURL()
-	if u == "" {
-		return 0, 0, fmt.Errorf("invalid api_url, cannot derive /channels")
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u+"?"+c.authQuery().Encode(), nil)
-	if err != nil {
-		return 0, 0, fmt.Errorf("build request: %w", err)
-	}
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return 0, 0, fmt.Errorf("call /channels: %w", err)
-	}
-	defer resp.Body.Close()
-
-	var body channelsResponse
-	if err := json.NewDecoder(resp.Body).Decode(&body); err != nil {
-		return 0, 0, fmt.Errorf("decode /channels response (http %d): %w", resp.StatusCode, err)
-	}
-	if body.Code != "SUCCESS" {
-		return 0, 0, &APIError{Code: body.Code, RequestID: body.RequestID}
-	}
-	return body.Data.Total, body.Data.Idle, nil
-}
-
-// Fetch 提取一批代理 IP,deadline 统一转成 UTC。
-// num<=0 时使用构造时的默认值。
+// FetchNum 调 /get 按量提取代理 IP,deadline 统一转成 UTC。
+// 固定带 distinct=true:不提取已在使用中的 IP。num<=0 时按 1 个提取。
 func (c *Client) FetchNum(ctx context.Context, num int) ([]model.ProxyIP, error) {
 	if num <= 0 {
-		num = c.num
+		num = 1
 	}
 	q := c.authQuery()
 	q.Set("num", fmt.Sprintf("%d", num))
-	if c.distinct {
-		q.Set("distinct", "true")
-	}
-	c.setFilters(q)
-	return c.get(ctx, q)
-}
-
-// FetchAvailable 调 /pool 取青果侧维护的"当前可用 IP 列表":同样支持 num 与地区筛选,
-// 已提取的 IP 在生命周期内可重复返回,不额外占通道。num<=0 用构造时的默认值。
-func (c *Client) FetchAvailable(ctx context.Context, num int) ([]model.ProxyIP, error) {
-	if num <= 0 {
-		num = c.num
-	}
-	q := c.authQuery()
-	q.Set("num", fmt.Sprintf("%d", num))
+	q.Set("distinct", "true")
 	c.setFilters(q)
 	return c.get(ctx, q)
 }
@@ -238,8 +167,7 @@ func (c *Client) get(ctx context.Context, q url.Values) ([]model.ProxyIP, error)
 		if d.Server == "" {
 			continue
 		}
-		// tunpool 隧道型资源没有 deadline 字段:按默认有效期处理,
-		// 到期后本地剔除,通道模式会经 /channels 重新对账补齐
+		// tunpool 隧道型资源没有 deadline 字段:按默认有效期处理,到期后本地剔除
 		deadline := time.Now().Add(c.defaultTTL)
 		if d.Deadline != "" {
 			var err error

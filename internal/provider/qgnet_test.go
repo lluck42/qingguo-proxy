@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 )
@@ -32,7 +33,7 @@ func TestFetchEmptyDeadlineUsesDefaultTTL(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "k1", 5, "", 0, false, 3*time.Minute)
+	c := New(srv.URL, "k1", "", 0, 3*time.Minute)
 	ips, err := c.FetchNum(context.Background(), 0)
 	if err != nil {
 		t.Fatalf("empty deadline should not fail: %v", err)
@@ -62,8 +63,8 @@ func TestFetchParsesResponse(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "k1", 5, "", 0, false, 0)
-	ips, err := c.FetchNum(context.Background(), 0)
+	c := New(srv.URL, "k1", "", 0, 0)
+	ips, err := c.FetchNum(context.Background(), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +91,7 @@ func TestPwdParam(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL, "k1", 1, "", 0, false, 0)
+	c := New(srv.URL, "k1", "", 0, 0)
 	if _, err := c.FetchNum(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
@@ -107,49 +108,43 @@ func TestPwdParam(t *testing.T) {
 	}
 }
 
-func TestChannelsAndDistinct(t *testing.T) {
-	var gotPaths []string
-	var gotDistinct []string
+// 按量提取:固定带 distinct=true(不提取已在用的 IP),num 缺省按 1 个,筛选参数配置了才带。
+func TestGetParams(t *testing.T) {
+	var q url.Values
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotPaths = append(gotPaths, r.URL.Path)
-		gotDistinct = append(gotDistinct, r.URL.Query().Get("distinct"))
-		switch r.URL.Path {
-		case "/channels":
-			_, _ = w.Write([]byte(`{"code":"SUCCESS","data":{"total":10,"idle":3},"request_id":"r"}`))
-		case "/get":
-			_, _ = w.Write([]byte(`{"code":"SUCCESS","data":[{"proxy_ip":"1.1.1.1","server":"1.1.1.1:80","area":"","isp":"","deadline":"2026-10-19 12:00:00"}],"request_id":"r"}`))
-		default:
-			t.Errorf("unexpected path %s", r.URL.Path)
+		if r.URL.Path != "/get" {
+			t.Errorf("path = %s, want /get", r.URL.Path)
 		}
+		q = r.URL.Query()
+		_, _ = w.Write([]byte(`{"code":"SUCCESS","data":[{"proxy_ip":"1.1.1.1","server":"1.1.1.1:80","area":"","isp":"","deadline":"2026-10-19 12:00:00"}],"request_id":"r"}`))
 	}))
 	defer srv.Close()
 
-	c := New(srv.URL+"/get", "k", 5, "", 0, true, 0)
-
-	total, idle, err := c.Channels(context.Background())
-	if err != nil {
+	c := New(srv.URL+"/get", "k", "", 0, 0)
+	if _, err := c.FetchNum(context.Background(), 0); err != nil {
 		t.Fatal(err)
 	}
-	if total != 10 || idle != 3 {
-		t.Fatalf("channels = %d/%d, want 10/3", total, idle)
+	if q.Get("num") != "1" || q.Get("distinct") != "true" {
+		t.Fatalf("num=%q distinct=%q, want 1/true", q.Get("num"), q.Get("distinct"))
+	}
+	if _, ok := q["area"]; ok {
+		t.Errorf("area should be omitted when unset: %v", q)
 	}
 
-	if _, err := c.FetchNum(context.Background(), 2); err != nil {
+	c = New(srv.URL+"/get", "k", "410000", 3, 0)
+	if _, err := c.FetchNum(context.Background(), 3); err != nil {
 		t.Fatal(err)
 	}
-	if gotPaths[1] != "/get" {
-		t.Fatalf("fetch path = %s, want /get", gotPaths[1])
-	}
-	if gotDistinct[1] != "true" {
-		t.Fatalf("distinct = %q, want true (channel mode dedupe)", gotDistinct[1])
+	if q.Get("num") != "3" || q.Get("area") != "410000" || q.Get("isp") != "3" {
+		t.Fatalf("unexpected query: %s", q.Encode())
 	}
 }
 
 func TestFetchErrorClassification(t *testing.T) {
 	cases := []struct {
-		code       string
+		code        string
 		rateLimited bool
-		fatal      bool
+		fatal       bool
 	}{
 		{"REQUEST_LIMIT_EXCEEDED", true, false},
 		{"EXTRACT_LIMIT_EXCEEDED", true, false},
@@ -162,8 +157,8 @@ func TestFetchErrorClassification(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			_, _ = w.Write([]byte(`{"code": "` + tc.code + `", "request_id": "r"}`))
 		}))
-		c := New(srv.URL, "k", 1, "", 0, false, 0)
-		_, err := c.FetchNum(context.Background(), 0)
+		c := New(srv.URL, "k", "", 0, 0)
+		_, err := c.FetchNum(context.Background(), 1)
 		srv.Close()
 		if err == nil {
 			t.Fatalf("[%s] expected error", tc.code)

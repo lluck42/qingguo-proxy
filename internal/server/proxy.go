@@ -24,8 +24,13 @@ import (
 const (
 	dialTimeout     = 10 * time.Second
 	handshakeReadMS = 15 * time.Second
-	maxAttempts     = 2 // 首选 + 换一个上游重试一次
+	// CONNECT 在 Hijack 之后拿不到客户端断开信号,等代理时给一个兜底上限
+	acquireConnectTimeout = 60 * time.Second
 )
+
+// tunnelIdleTimeout 隧道两个方向都没数据的最长时长,超过即关闭两端:
+// 处理客户端静默断线(休眠/掉线)导致的连接泄漏。测试里会调短。
+var tunnelIdleTimeout = 5 * time.Minute
 
 // ProxyServer 正向代理。authUser/authPass 非空时,连上游代理使用
 // Basic 账密认证(青果"账密模式");留空为白名单模式。
@@ -53,7 +58,7 @@ func NewProxyServer(p *pool.Pool, addr, authUser, authPass string, log *slog.Log
 		MaxIdleConns:        100,
 		MaxIdleConnsPerHost: 10,
 		IdleConnTimeout:     90 * time.Second,
-		Proxy:               func(r *http.Request) (*url.URL, error) {
+		Proxy: func(r *http.Request) (*url.URL, error) {
 			u, ok := ps.proxyFor.Load(r)
 			if !ok {
 				return nil, nil
@@ -128,7 +133,7 @@ func (ps *ProxyServer) logAuthHint() {
 	ps.log.Error("上游代理拒绝认证(407):检查 provider.auth_user/auth_pass 是否正确,或把本机公网IP加入青果后台白名单")
 }
 
-// logNoUpstream 池空导致 503 时留下线索(限频 5 秒一条,避免爬虫洪峰刷日志)。
+// logNoUpstream 等不到代理(青果提取持续失败且池子全空)时留下线索(限频 5 秒一条)。
 func (ps *ProxyServer) logNoUpstream(target string) {
 	now := time.Now().UnixNano()
 	last := ps.lastNoUpstream.Load()
@@ -137,7 +142,7 @@ func (ps *ProxyServer) logNoUpstream(target string) {
 	}
 	if ps.lastNoUpstream.CompareAndSwap(last, now) {
 		ps.log.Warn("无可用上游代理,已回503", "target", target,
-			"available", ps.pool.AvailableCount(), "hint", "偶发属正常(池子换血空窗);频繁请查拨测误杀或提取失败日志")
+			"hint", "池子全空且青果提取失败,请检查上方提取失败日志(key/余额/资源)")
 	}
 }
 
@@ -148,53 +153,53 @@ func (ps *ProxyServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		upstream, ok := ps.pool.Pick()
-		if !ok {
-			ps.logNoUpstream(r.Host)
-			http.Error(w, "no available upstream proxy", http.StatusServiceUnavailable)
-			return
-		}
-
-		out := r.Clone(r.Context())
-		out.RequestURI = "" // 客户端请求不允许带 RequestURI
-		out.Close = false
-		// 清理代理链标识头,不给目标站留下"经过代理"的线索
-		// (CONNECT 隧道无需处理:TLS 加密,中间层看不到也加不了头)
-		out.Header.Del("Proxy-Connection")
-		out.Header.Del("Proxy-Authorization") // 客户端发给网关的凭据,不得外传
-		out.Header.Del("Via")
-		out.Header.Del("X-Forwarded-For")
-		out.Header.Del("Forwarded")
-
-		ps.proxyFor.Store(out, upstream)
-		resp, err := ps.transport.RoundTrip(out)
-		ps.proxyFor.Delete(out)
-		if err != nil {
-			ps.pool.ReportUse(upstream, false)
-			ps.log.Debug("HTTP 转发失败,准备换上游重试", "upstream", upstream, "host", r.Host, "err", err)
-			lastErr = err
-			continue
-		}
-		if resp.StatusCode == http.StatusProxyAuthRequired {
-			// 配置问题不换上游重试、不计入 IP 失败,直接透传让客户端立刻感知
-			ps.logAuthHint()
-			resp.Body.Close()
-			copyHeader(w.Header(), resp.Header)
-			w.WriteHeader(resp.StatusCode)
-			return
-		}
-		ps.pool.ReportUse(upstream, true)
-
-		copyHeader(w.Header(), resp.Header)
-		w.WriteHeader(resp.StatusCode)
-		_, _ = io.Copy(w, resp.Body)
-		_ = resp.Body.Close()
+	// 所有未过期 IP 一律视为可用:转发失败不换 IP、不重试,直接把失败返回给客户端
+	lease, err := ps.pool.Acquire(r.Context())
+	if err != nil {
+		ps.logNoUpstream(r.Host)
+		http.Error(w, "no available upstream proxy", http.StatusServiceUnavailable)
 		return
 	}
-	ps.log.Warn("HTTP 转发重试仍失败", "host", r.Host, "err", lastErr)
-	http.Error(w, fmt.Sprintf("upstream proxy failed: %v", lastErr), http.StatusBadGateway)
+	upstream := lease.Server()
+
+	out := r.Clone(r.Context())
+	out.RequestURI = "" // 客户端请求不允许带 RequestURI
+	out.Close = false
+	// 清理代理链标识头,不给目标站留下"经过代理"的线索
+	// (CONNECT 隧道无需处理:TLS 加密,中间层看不到也加不了头)
+	out.Header.Del("Proxy-Connection")
+	out.Header.Del("Proxy-Authorization") // 客户端发给网关的凭据,不得外传
+	out.Header.Del("Via")
+	out.Header.Del("X-Forwarded-For")
+	out.Header.Del("Forwarded")
+
+	ps.proxyFor.Store(out, upstream)
+	resp, err := ps.transport.RoundTrip(out)
+	ps.proxyFor.Delete(out)
+	if err != nil {
+		lease.Release()
+		ps.pool.ReportUse(upstream, false)
+		ps.log.Debug("HTTP 转发失败", "upstream", upstream, "host", r.Host, "err", err)
+		http.Error(w, fmt.Sprintf("upstream proxy failed: %v", err), http.StatusBadGateway)
+		return
+	}
+	if resp.StatusCode == http.StatusProxyAuthRequired {
+		// 配置问题不计入 IP 失败,直接透传让客户端立刻感知
+		ps.logAuthHint()
+		resp.Body.Close()
+		lease.Release()
+		copyHeader(w.Header(), resp.Header)
+		w.WriteHeader(resp.StatusCode)
+		return
+	}
+	ps.pool.ReportUse(upstream, true)
+
+	copyHeader(w.Header(), resp.Header)
+	w.WriteHeader(resp.StatusCode)
+	// 响应体读完/关闭才归还占用,大文件下载期间仍算在途连接
+	body := &releaseBody{ReadCloser: resp.Body, release: lease.Release}
+	_, _ = io.Copy(w, body)
+	_ = body.Close()
 }
 
 // handleConnect 处理 HTTPS CONNECT 隧道:选中上游代理 → 让上游与目标建连 → 双向透传。
@@ -215,46 +220,49 @@ func (ps *ProxyServer) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	defer client.Close()
 
-	var lastErr error
-	for attempt := 0; attempt < maxAttempts; attempt++ {
-		upstream, ok := ps.pool.Pick()
-		if !ok {
-			ps.logNoUpstream(host)
-			respondCONNECT(client, http.StatusServiceUnavailable, "no available upstream proxy")
-			return
-		}
+	// Hijack 之后 r.Context() 不再随客户端断开而取消,单独给个兜底时限
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), acquireConnectTimeout)
+	defer cancel()
 
-		upConn, br, err := ps.dialUpstreamCONNECT(upstream, host)
-		if err != nil {
-			var se *upstreamStatusError
-			if errors.As(err, &se) && se.code == http.StatusProxyAuthRequired {
-				// 配置问题不换上游重试、不计入 IP 失败
-				ps.logAuthHint()
-				respondCONNECT(client, http.StatusProxyAuthRequired, "upstream requires authentication")
-				return
-			}
-			ps.pool.ReportUse(upstream, false)
-			ps.log.Debug("CONNECT 建立失败,准备换上游重试", "upstream", upstream, "host", host, "err", err)
-			lastErr = err
-			continue
-		}
-		ps.pool.ReportUse(upstream, true)
-
-		// 上游可能已向目标侧预读了数据,先吐给客户端
-		if n := br.Buffered(); n > 0 {
-			if data, err := io.ReadAll(br); err == nil && len(data) > 0 {
-				_, _ = client.Write(data)
-			}
-		}
-		if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
-			upConn.Close()
-			return
-		}
-		ps.tunnel(client, upConn)
+	// 所有未过期 IP 一律视为可用:建连失败不换 IP、不重试,直接把失败返回给客户端
+	lease, err := ps.pool.Acquire(ctx)
+	if err != nil {
+		ps.logNoUpstream(host)
+		respondCONNECT(client, http.StatusServiceUnavailable, "no available upstream proxy")
 		return
 	}
-	ps.log.Warn("CONNECT 重试仍失败", "host", host, "err", lastErr)
-	respondCONNECT(client, http.StatusBadGateway, fmt.Sprintf("upstream proxy failed: %v", lastErr))
+	upstream := lease.Server()
+
+	upConn, br, err := ps.dialUpstreamCONNECT(upstream, host)
+	if err != nil {
+		lease.Release()
+		var se *upstreamStatusError
+		if errors.As(err, &se) && se.code == http.StatusProxyAuthRequired {
+			// 配置问题不计入 IP 失败
+			ps.logAuthHint()
+			respondCONNECT(client, http.StatusProxyAuthRequired, "upstream requires authentication")
+			return
+		}
+		ps.pool.ReportUse(upstream, false)
+		ps.log.Debug("CONNECT 建立失败", "upstream", upstream, "host", host, "err", err)
+		respondCONNECT(client, http.StatusBadGateway, fmt.Sprintf("upstream proxy failed: %v", err))
+		return
+	}
+	ps.pool.ReportUse(upstream, true)
+
+	// 上游可能已向目标侧预读了数据,先吐给客户端
+	if n := br.Buffered(); n > 0 {
+		if data, err := io.ReadAll(br); err == nil && len(data) > 0 {
+			_, _ = client.Write(data)
+		}
+	}
+	if _, err := client.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n")); err != nil {
+		upConn.Close()
+		lease.Release()
+		return
+	}
+	ps.tunnel(client, upConn)
+	lease.Release()
 }
 
 // dialUpstreamCONNECT 连接上游代理并发送 CONNECT,成功返回已建立隧道的目标侧连接。
@@ -299,14 +307,57 @@ func (ps *ProxyServer) dialUpstreamCONNECT(upstream, host string) (net.Conn, *bu
 	return conn, br, nil
 }
 
-// tunnel 双向透传,任一方向结束即关闭双方。
+// tunnel 双向透传,任一方向结束即关闭双方;两个方向都超过 tunnelIdleTimeout 没数据也关闭。
 func (ps *ProxyServer) tunnel(a, b net.Conn) {
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(b, a); done <- struct{}{} }()
-	go func() { _, _ = io.Copy(a, b); done <- struct{}{} }()
-	<-done
-	_ = a.Close()
-	_ = b.Close()
+	go func() { _, _ = io.Copy(b, &activityReader{r: a, last: &lastActivity}); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(a, &activityReader{r: b, last: &lastActivity}); done <- struct{}{} }()
+
+	ticker := time.NewTicker(tunnelIdleTimeout / 4)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-done:
+			_ = a.Close()
+			_ = b.Close()
+			return
+		case now := <-ticker.C:
+			if now.Sub(time.Unix(0, lastActivity.Load())) >= tunnelIdleTimeout {
+				// 关闭后两个 io.Copy 都会返回,这里不用等 done
+				_ = a.Close()
+				_ = b.Close()
+				return
+			}
+		}
+	}
+}
+
+// activityReader 读到数据即刷新活跃时间(阻塞等待数据时不刷新)。
+type activityReader struct {
+	r    io.Reader
+	last *atomic.Int64
+}
+
+func (ar *activityReader) Read(p []byte) (int, error) {
+	n, err := ar.r.Read(p)
+	if n > 0 {
+		ar.last.Store(time.Now().UnixNano())
+	}
+	return n, err
+}
+
+// releaseBody 包装上游响应体:关闭或读完时归还对代理的占用。
+type releaseBody struct {
+	io.ReadCloser
+	release func()
+	once    sync.Once
+}
+
+func (rb *releaseBody) Close() error {
+	rb.once.Do(rb.release)
+	return rb.ReadCloser.Close()
 }
 
 func respondCONNECT(conn net.Conn, status int, msg string) {

@@ -3,12 +3,8 @@
 # 环境变量 QGNET_KEY 仍可覆盖下面的 key(可选,不设就读本文件)
 
 provider:
-  api_url: https://share.proxy.qg.net/pool   # 通道提取官方接口(客服推荐);备选 /get
+  api_url: https://share.proxy.qg.net/get    # 按量提取接口(弹性计费用这个,不能用 /pool)
   key: ""      # 青果按量提取 key
-  # 提取模式:channel=通道提取(推荐,按空闲通道自动补齐,通道满不浪费调用);
-  #           留空=固定节奏(每 interval 提 num 个)
-  mode: channel
-  channels: 0          # 通道总数;0=自动调 /channels 查询(推荐)
   # ==================== 上游认证方式(二选一) ====================
   # 【当前使用:白名单认证】下面两项保持留空;
   #   TODO: 把部署服务器的公网 IP 加入青果后台的代理产品白名单
@@ -20,13 +16,11 @@ provider:
   # ==============================================================
   auth_user: ""
   auth_pass: ""
-  num: 4             # 单次提取上限;设2可错峰:同批IP不同时过期,避免整池同刻清空的503空窗
-  interval: 30s      # 提取间隔;需满足 60 次/分钟限制与套餐每分钟配额
   area: "410000"      # 按地区提取(河南),支持多个用逗号分隔;留空不筛选
   isp: 3             # 0不筛选 1电信 2移动 3联通
 
 pool:
-  min_available: 1   # 可用数低于此值触发补拉(仍受 interval 节流)
+  max_ips: 5          # 同时持有的代理 IP 上限:有请求时一次提取补满到这里,没流量不补
   expire_margin: 30s # 距 deadline 不足此值不再分配给新请求
 
 checker:

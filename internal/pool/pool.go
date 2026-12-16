@@ -1,5 +1,5 @@
-// Package pool 维护内存中的可用代理池:定时同步、有效期淘汰、
-// 失败熔断、低水位补拉。纯内存,不落盘:重启后首轮同步即可恢复。
+// Package pool 维护内存中的代理池:有请求时按需提取、连接分给最闲的 IP、到期淘汰。
+// 没有流量时不提取,池子随 IP 到期自然清空;纯内存,不落盘。
 package pool
 
 import (
@@ -15,15 +15,17 @@ import (
 )
 
 type Config struct {
-	FetchInterval time.Duration // 常规提取间隔
-	MinAvailable  int           // 可用数低于此值触发补拉
-	ExpireMargin  time.Duration // 距 deadline 不足此值不再选用
-
-	// 通道提取模式:每轮以 /pool 返回的可用列表为准同步本地池
-	ChannelMode      bool
-	ChannelsFallback int // 通道总数兜底值(/channels 失败时用);0=无兜底
-	MaxFetch         int // 单次提取上限(固定模式的每轮数量)
+	ExpireMargin time.Duration // 距 deadline 不足此值不再分配给新连接
+	MaxIPs       int           // 同时持有的代理 IP 上限(有请求时一次提取补满到这里)
 }
+
+// 节流时间,写死在代码里不进配置文件。
+const (
+	fetchMinGap      = time.Second     // 两次提取的最小间隔(/get 限频 60 次/分钟)
+	fetchFailBackoff = 5 * time.Second // 提取失败后的重试间隔;限频错误退避到下一分钟
+	fetchTimeout     = 15 * time.Second
+	sweepInterval    = 10 * time.Second
+)
 
 type entry struct {
 	ip        model.ProxyIP
@@ -32,6 +34,8 @@ type entry struct {
 	fail      int64
 	lastUsed  time.Time
 	lastCheck time.Time
+
+	inFlight atomic.Int64 // 该 IP 上在途的连接数
 }
 
 type Pool struct {
@@ -41,18 +45,15 @@ type Pool struct {
 
 	mu      sync.RWMutex
 	entries map[string]*entry // key: server "ip:port"
-	// 稳定顺序的 server 列表:map 遍历顺序随机,轮询必须基于固定顺序才均匀
+	// 稳定顺序的 server 列表:map 遍历顺序随机,挑选必须基于固定顺序才稳定
 	order []string
 
-	rr atomic.Uint64 // 轮询游标
+	rr atomic.Uint64 // 在途数并列时的轮询游标
 
-	// 补拉节流:提取频率仍受 FetchInterval 约束,避免打爆每分钟配额
-	lastFetch atomic.Int64 // unix nano
-
-	// 通道模式状态(供 /stats 展示),每轮 tickFetch 后更新
-	chTotal atomic.Int64
-	chIdle  atomic.Int64
-	chHeld  atomic.Int64
+	// fetchDone 非 nil 表示有一次提取在进行,等待者等它关闭
+	fetchDone   chan struct{}
+	nextFetchAt time.Time     // 最早可再次提取的时间(成功后 1s,失败后退避)
+	changed     chan struct{} // 池子变化广播通道,每次变化后更换
 }
 
 func New(pc *provider.Client, cfg Config, log *slog.Logger) *Pool {
@@ -61,155 +62,195 @@ func New(pc *provider.Client, cfg Config, log *slog.Logger) *Pool {
 		pc:      pc,
 		log:     log,
 		entries: make(map[string]*entry),
+		changed: make(chan struct{}),
 	}
 }
 
-// Run 阻塞运行所有后台循环,直到 ctx 取消。
+// Run 阻塞运行后台循环,直到 ctx 取消。启动时不提取:有请求进来才按需提取。
 func (p *Pool) Run(ctx context.Context) {
-	// 启动立即同步一次,尽快填充池子
-	p.markFetched()
-	if err := p.tickFetch(ctx); err != nil {
-		p.log.Error("初始提取失败", "err", err)
-	}
-
-	var wg sync.WaitGroup
-	wg.Add(3)
-	go func() { defer wg.Done(); p.fetchLoop(ctx) }()
-	go func() { defer wg.Done(); p.sweepLoop(ctx) }()
-	go func() { defer wg.Done(); p.lowWaterLoop(ctx) }()
-	wg.Wait()
+	p.sweepLoop(ctx)
 }
 
-func (p *Pool) fetchLoop(ctx context.Context) {
-	t := time.NewTicker(p.cfg.FetchInterval)
+// Lease 一次连接对代理的占用;连接结束后必须调用 Release。
+type Lease struct {
+	e    *entry
+	once sync.Once
+}
+
+// Server 被分配的代理地址 "ip:port"。
+func (l *Lease) Server() string { return l.e.ip.Server }
+
+// Release 归还在途计数;可重复调用,只有第一次生效。
+func (l *Lease) Release() {
+	l.once.Do(func() { l.e.inFlight.Add(-1) })
+}
+
+// Acquire 为一条连接分配代理:分给在途连接最少的可用 IP;没有可用 IP 时触发提取并等待。
+// 只有池子全空且提取持续失败时才会一直等待,直到 ctx 结束。
+func (p *Pool) Acquire(ctx context.Context) (*Lease, error) {
+	for {
+		p.mu.Lock()
+		now := time.Now()
+		if l := p.acquireLocked(now); l != nil {
+			p.mu.Unlock()
+			return l, nil
+		}
+
+		// 没有可用 IP:等正在进行的提取,或按节流等待/发起下一次提取
+		changed := p.changed
+		var done <-chan struct{}
+		var after <-chan time.Time
+		if p.fetchDone != nil {
+			done = p.fetchDone
+		} else if wait := p.nextFetchAt.Sub(now); wait > 0 {
+			t := time.NewTimer(wait)
+			defer t.Stop()
+			after = t.C
+		} else {
+			p.fetchDone = make(chan struct{})
+			done = p.fetchDone
+			go p.fetchOne()
+		}
+		p.mu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-changed:
+		case <-done:
+		case <-after:
+		}
+	}
+}
+
+// acquireLocked 选在途连接最少的可用 IP(并列按固定顺序轮询);没有返回 nil(需要提取)。
+func (p *Pool) acquireLocked(now time.Time) *Lease {
+	best := p.leastBusyLocked(now.Add(p.cfg.ExpireMargin))
+	if best == nil {
+		// 连"未临近过期"的都没有时,临近过期的也先顶上,总比让请求等着强
+		best = p.leastBusyLocked(now)
+	}
+	if best == nil {
+		return nil
+	}
+	best.inFlight.Add(1)
+	return &Lease{e: best}
+}
+
+func (p *Pool) leastBusyLocked(usableAt time.Time) *entry {
+	var best *entry
+	var least int64
+	tie := 0 // 与 best 在途数并列的条目个数(含 best)
+	for _, k := range p.order {
+		e, ok := p.entries[k]
+		if !ok || e.ip.Status != model.StatusAvailable || !e.ip.Deadline.After(usableAt) {
+			continue
+		}
+		n := e.inFlight.Load()
+		switch {
+		case best == nil || n < least:
+			best, least, tie = e, n, 1
+		case n == least:
+			// 并列最闲的几个轮询(蓄水池抽样),保证连接摊得均匀
+			tie++
+			if p.rr.Add(1)%uint64(tie) == 0 {
+				best = e
+			}
+		}
+	}
+	return best
+}
+
+// fetchOne 把池子补满到 MaxIPs,完成后唤醒所有等待的请求。
+// 提取用自己的 ctx:发起请求的客户端中途断开,不影响其他等待者拿到结果。
+func (p *Pool) fetchOne() {
+	p.mu.RLock()
+	want := p.cfg.MaxIPs - len(p.order)
+	p.mu.RUnlock()
+	if want <= 0 {
+		want = 1
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
+	defer cancel()
+	ips, err := p.pc.FetchNum(ctx, want)
+
+	now := time.Now()
+	added, held := 0, 0
+	p.mu.Lock()
+	switch {
+	case err != nil:
+		p.nextFetchAt = now.Add(fetchFailBackoff)
+		if provider.IsRateLimited(err) {
+			p.nextFetchAt = now.Truncate(time.Minute).Add(time.Minute)
+			if d := p.nextFetchAt.Sub(now); d < fetchFailBackoff {
+				p.nextFetchAt = now.Add(fetchFailBackoff)
+			}
+		}
+	case len(ips) == 0:
+		// 接口成功但没给 IP:按失败处理,退避后再试
+		p.nextFetchAt = now.Add(fetchFailBackoff)
+	default:
+		p.nextFetchAt = now.Add(fetchMinGap)
+		added, _ = p.mergeLocked(ips)
+	}
+	held = len(p.order)
+	close(p.fetchDone)
+	p.fetchDone = nil
+	p.broadcastLocked()
+	p.mu.Unlock()
+
+	switch {
+	case err != nil:
+		if provider.IsFatalAuth(err) {
+			p.log.Error("提取失败:青果 key 异常,需人工处理", "err", err)
+		} else {
+			p.log.Warn("提取失败", "want", want, "err", err)
+		}
+	case added == 0:
+		p.log.Warn("提取未返回新的代理", "want", want, "fetched", len(ips))
+	default:
+		p.log.Info("提取完成", "want", want, "added", added, "held", held)
+	}
+}
+
+func (p *Pool) broadcastLocked() {
+	close(p.changed)
+	p.changed = make(chan struct{})
+}
+
+func (p *Pool) sweepLoop(ctx context.Context) {
+	t := time.NewTicker(sweepInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
-			if err := p.tickFetch(ctx); err != nil {
-				p.log.Warn("定时提取失败", "err", err)
-			}
+			p.sweep(time.Now())
 		}
 	}
 }
 
-// tickFetch 按配置模式分发:通道模式按空闲通道补齐,否则固定节奏提取。
-func (p *Pool) tickFetch(ctx context.Context) error {
-	if p.cfg.ChannelMode {
-		return p.channelFetchOnce(ctx)
-	}
-	return p.fetchN(ctx, 0)
-}
-
-// channelFetchOnce 通道提取模式:/pool 返回的是青果侧维护的"当前可用 IP 列表",
-// 每轮直接拿它同步本地池:列表里有的补进来,没有的(已过期/被回收)从本地移除。
-// 不再按空闲通道数决定提几个,也就不存在"通道占满时提不到、本地却空着"的问题。
-func (p *Pool) channelFetchOnce(ctx context.Context) error {
-	// 通道数只用于 /stats 展示,查不到不影响同步
-	total := int(p.chTotal.Load())
-	if t, _, err := p.pc.Channels(ctx); err == nil {
-		total = t
-		p.chTotal.Store(int64(t))
-	}
-
-	ips, err := p.pc.FetchAvailable(ctx, p.poolListSize(total))
-	if err != nil {
-		p.logFetchError(ctx, err)
-		return err
-	}
-	added, refreshed, removed := p.replace(ips)
-	p.refreshChannelStats(total)
-	p.log.Info("同步可用代理完成", "fetched", len(ips), "added", added, "refreshed", refreshed,
-		"removed", removed, "available", p.AvailableCount())
-	return nil
-}
-
-// replace 以青果返回的列表为准同步内存池:返回的合并进来,没返回的移除。
-// 已有条目保留本地的成功/失败统计和熔断状态。
-func (p *Pool) replace(ips []model.ProxyIP) (added, refreshed, removed int) {
+// sweep 清除过期 IP。清除后不补:没流量就不提取,有请求进来发现没有可用 IP 才提取。
+func (p *Pool) sweep(now time.Time) {
 	p.mu.Lock()
-	defer p.mu.Unlock()
-	added, refreshed = p.mergeLocked(ips)
-	in := make(map[string]bool, len(ips))
-	for i := range ips {
-		in[ips[i].Server] = true
-	}
 	kept := p.order[:0]
+	removed := 0
 	for _, k := range p.order {
-		if in[k] {
+		if e, ok := p.entries[k]; ok && e.ip.Deadline.After(now) {
 			kept = append(kept, k)
-			continue
+		} else {
+			delete(p.entries, k)
+			removed++
 		}
-		delete(p.entries, k)
-		removed++
 	}
 	p.order = kept
-	return added, refreshed, removed
-}
+	held := len(kept)
+	p.mu.Unlock()
 
-// refreshChannelStats 按本地持有量刷新通道占用展示值(idle = total - held)。
-func (p *Pool) refreshChannelStats(total int) {
-	held := int64(p.heldCount())
-	p.chHeld.Store(held)
-	idle := int64(total) - held
-	if idle < 0 {
-		idle = 0
-	}
-	p.chIdle.Store(idle)
-}
-
-// poolListSize 调 /pool 时请求的条数:目标是把青果侧可用列表一次拿全,
-// 所以按通道总数要(即使通道全满);通道数未知时退回单次提取上限。
-func (p *Pool) poolListSize(total int) int {
-	if total > 0 {
-		return total
-	}
-	if n := int(p.cfg.ChannelsFallback); n > 0 {
-		return n
-	}
-	return p.cfg.MaxFetch
-}
-
-// heldCount 本地持有的未过期 IP 数(dead 也占通道,计入)。
-func (p *Pool) heldCount() int {
-	return len(p.Servers())
-}
-
-// ChannelStats 通道模式状态(total/idle/held);非通道模式 ok=false。
-func (p *Pool) ChannelStats() (total, idle, held int64, ok bool) {
-	if !p.cfg.ChannelMode {
-		return 0, 0, 0, false
-	}
-	return p.chTotal.Load(), p.chIdle.Load(), p.chHeld.Load(), true
-}
-
-// fetchN 调用青果 API 提取指定数量(num<=0 用默认)并合并;限频错误退避到下一分钟。
-func (p *Pool) fetchN(ctx context.Context, num int) error {
-	ips, err := p.pc.FetchNum(ctx, num)
-	if err != nil {
-		p.logFetchError(ctx, err)
-		return err
-	}
-
-	added, refreshed := p.merge(ips)
-	p.log.Info("提取完成", "fetched", len(ips), "added", added, "refreshed", refreshed,
-		"available", p.AvailableCount())
-	return nil
-}
-
-// logFetchError 提取失败时按错误类型给出处置提示(限频退避、通道占满等待)。
-func (p *Pool) logFetchError(ctx context.Context, err error) {
-	switch {
-	case provider.IsRateLimited(err):
-		// 每分钟配额用尽:等到下一分钟边界再继续
-		p.log.Warn("提取触发频率/配额限制,退避至下一分钟", "err", err)
-		sleepUntilNextMinute(ctx)
-	case provider.IsChannelExhausted(err):
-		// 通道占满:池内 IP 尚在有效期,等其过期释放通道后自动恢复
-		p.log.Info("套餐通道已占满(同时在线IP数达上限),等待已有IP过期释放后自动恢复",
-			"available", p.AvailableCount())
+	if removed > 0 {
+		p.log.Info("清扫过期代理", "mem_removed", removed, "held", held)
 	}
 }
 
@@ -240,58 +281,6 @@ func (p *Pool) mergeLocked(ips []model.ProxyIP) (added, refreshed int) {
 	return added, refreshed
 }
 
-func (p *Pool) sweepLoop(ctx context.Context) {
-	t := time.NewTicker(10 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			now := time.Now()
-			p.mu.Lock()
-			kept := p.order[:0]
-			removed := 0
-			for _, k := range p.order {
-				if e, ok := p.entries[k]; ok && e.ip.Deadline.After(now) {
-					kept = append(kept, k)
-				} else {
-					delete(p.entries, k)
-					removed++
-				}
-			}
-			p.order = kept
-			p.mu.Unlock()
-			if removed > 0 {
-				p.log.Info("清扫过期代理", "mem_removed", removed)
-				// 青果在 IP 过期后会补一个新的:立刻同步一次把它接上,
-				// 不等下一轮定时,避免池子短一截的空窗
-				if err := p.tickFetch(ctx); err != nil {
-					p.log.Warn("过期后补同步失败", "err", err)
-				}
-			}
-		}
-	}
-}
-
-// Pick 轮询选择一个可用代理,返回 "ip:port";无可用时 ok=false。
-func (p *Pool) Pick() (string, bool) {
-	expireAt := time.Now().Add(p.cfg.ExpireMargin)
-	p.mu.RLock()
-	var candidates []string
-	for _, k := range p.order {
-		if e, ok := p.entries[k]; ok && e.ip.Status == model.StatusAvailable && e.ip.Deadline.After(expireAt) {
-			candidates = append(candidates, k)
-		}
-	}
-	p.mu.RUnlock()
-	if len(candidates) == 0 {
-		return "", false
-	}
-	idx := p.rr.Add(1) - 1
-	return candidates[int(idx%uint64(len(candidates)))], true
-}
-
 // ReportUse 上报一次实际转发结果:成功清零连败,失败累计并可能触发熔断。
 func (p *Pool) ReportUse(server string, ok bool) { p.report(server, ok, false) }
 
@@ -299,7 +288,7 @@ func (p *Pool) ReportUse(server string, ok bool) { p.report(server, ok, false) }
 func (p *Pool) ReportCheck(server string, ok bool) { p.report(server, ok, true) }
 
 // report 只记录成功/失败次数供 /pool 展示。不做熔断:青果返回且未过期的 IP 一律视为可用,
-// 坏 IP 由青果侧回收(下轮同步时从池中移除),不因失败次数在本地剔除。
+// 不因失败次数在本地剔除。
 func (p *Pool) report(server string, ok bool, fromChecker bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -321,7 +310,7 @@ func (p *Pool) report(server string, ok bool, fromChecker bool) {
 	}
 }
 
-// AvailableCount 当前可被 Pick 选中的代理数。
+// AvailableCount 当前可分配给新连接的代理数(未临近过期)。
 func (p *Pool) AvailableCount() int {
 	now := time.Now()
 	p.mu.RLock()
@@ -331,6 +320,17 @@ func (p *Pool) AvailableCount() int {
 		if e.ip.Status == model.StatusAvailable && e.ip.Deadline.After(now.Add(p.cfg.ExpireMargin)) {
 			n++
 		}
+	}
+	return n
+}
+
+// InFlightCount 所有代理上的在途连接总数。
+func (p *Pool) InFlightCount() int64 {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	var n int64
+	for _, e := range p.entries {
+		n += e.inFlight.Load()
 	}
 	return n
 }
@@ -349,57 +349,6 @@ func (p *Pool) Servers() []string {
 	return out
 }
 
-// lowWaterLoop 定期检查可用水位,不足时节流补拉。
-func (p *Pool) lowWaterLoop(ctx context.Context) {
-	t := time.NewTicker(5 * time.Second)
-	defer t.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-			p.FetchNowIfLow(ctx)
-		}
-	}
-}
-
-// FetchNowIfLow 低水位补拉:可用数不足且距上次提取超过间隔时立即提取。
-func (p *Pool) FetchNowIfLow(ctx context.Context) {
-	if p.AvailableCount() >= p.cfg.MinAvailable {
-		return
-	}
-	if !p.tryAcquireFetchSlot() {
-		return
-	}
-	p.log.Info("可用代理低于水位线,触发补拉", "available", p.AvailableCount())
-	if err := p.tickFetch(ctx); err != nil {
-		p.log.Warn("补拉失败", "err", err)
-	}
-}
-
-func (p *Pool) tryAcquireFetchSlot() bool {
-	now := time.Now().UnixNano()
-	last := p.lastFetch.Load()
-	if now-last < int64(p.cfg.FetchInterval) {
-		return false
-	}
-	return p.lastFetch.CompareAndSwap(last, now)
-}
-
-func (p *Pool) markFetched() { p.lastFetch.Store(time.Now().UnixNano()) }
-
-func sleepUntilNextMinute(ctx context.Context) {
-	now := time.Now()
-	next := now.Truncate(time.Minute).Add(time.Minute)
-	d := next.Sub(now)
-	t := time.NewTimer(d)
-	defer t.Stop()
-	select {
-	case <-ctx.Done():
-	case <-t.C:
-	}
-}
-
 // EntryView /pool 输出的单条记录;统计只覆盖本次运行,重启清零。
 type EntryView struct {
 	Server       string     `json:"server"`
@@ -409,6 +358,7 @@ type EntryView struct {
 	Status       string     `json:"status"`
 	Deadline     time.Time  `json:"deadline"`
 	TTLSeconds   int64      `json:"ttl_seconds"`
+	InFlight     int64      `json:"in_flight"` // 该 IP 上在途连接数
 	FailCount    int        `json:"fail_count"`
 	SuccessCount int64      `json:"success_count"`
 	FailTotal    int64      `json:"fail_total"`
@@ -416,7 +366,7 @@ type EntryView struct {
 	LastUsed     *time.Time `json:"last_used,omitempty"`
 }
 
-// ListUnexpired 列出所有未过期代理(含 dead,便于观察质量),按 deadline 先后排序。
+// ListUnexpired 列出所有未过期代理,按 deadline 先后排序。
 func (p *Pool) ListUnexpired(now time.Time) []EntryView {
 	p.mu.RLock()
 	keys := make([]string, 0, len(p.order))
@@ -439,6 +389,7 @@ func (p *Pool) ListUnexpired(now time.Time) []EntryView {
 			Status:       e.ip.Status,
 			Deadline:     e.ip.Deadline,
 			TTLSeconds:   int64(e.ip.Deadline.Sub(now).Seconds()),
+			InFlight:     e.inFlight.Load(),
 			FailCount:    e.failCount,
 			SuccessCount: e.success,
 			FailTotal:    e.fail,

@@ -49,17 +49,9 @@ func (a *AdminServer) handleStats(w http.ResponseWriter, r *http.Request) {
 	counts := a.pl.CountByStatus(now)
 	out := map[string]any{
 		"time":          now.Format(time.RFC3339),
-		"available_now": a.pl.AvailableCount(),
+		"available_now": a.pl.AvailableCount(), // 可分配给新连接的 IP 数
+		"in_flight":     a.pl.InFlightCount(),  // 所有代理上的在途连接总数
 		"unexpired":     counts,
-	}
-	// 通道提取模式:附带通道利用率(占用=total-idle)
-	if total, idle, held, ok := a.pl.ChannelStats(); ok {
-		out["channels"] = map[string]int64{
-			"total":     total,
-			"idle":      idle,
-			"occupied":  total - idle,
-			"pool_held": held,
-		}
 	}
 	writeJSON(w, out)
 }

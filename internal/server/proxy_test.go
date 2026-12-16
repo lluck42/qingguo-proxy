@@ -113,27 +113,50 @@ func newTestStack(t *testing.T, upstreamAddr, authUser, authPass string) (gwAddr
 	}))
 	t.Cleanup(api.Close)
 
-	pc := provider.New(api.URL, "test-key", 1, "", 0, false, 0)
+	pc := provider.New(api.URL, "test-key", "", 0, 0)
 	pl := pool.New(pc, pool.Config{
-		FetchInterval: time.Minute,
-		MinAvailable:  1,
-		ExpireMargin:  5 * time.Second,
+		MaxIPs:       5,
+		ExpireMargin: 5 * time.Second,
 	}, log)
 	go pl.Run(t.Context())
 
 	ps := NewProxyServer(pl, "127.0.0.1:0", authUser, authPass, log)
 	go ps.ListenAndServe(t.Context())
 
-	// 等网关监听 + 池子完成首次提取
+	// 等网关监听;启动时不提取,首个请求进来才会调青果接口
 	deadline := time.Now().Add(5 * time.Second)
 	for {
-		if a := ps.Addr(); a != "" && pl.AvailableCount() > 0 {
+		if a := ps.Addr(); a != "" {
 			return a
 		}
 		if time.Now().After(deadline) {
-			t.Fatal("gateway/pool not ready in 5s")
+			t.Fatal("gateway not ready in 5s")
 		}
 		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// 隧道两个方向长时间没有数据时关闭双方(处理客户端静默断线)。
+func TestTunnelIdleTimeout(t *testing.T) {
+	ps := NewProxyServer(nil, "127.0.0.1:0", "", "", slog.Default())
+	old := tunnelIdleTimeout
+	tunnelIdleTimeout = 200 * time.Millisecond
+	t.Cleanup(func() { tunnelIdleTimeout = old })
+
+	client, clientSide := net.Pipe()
+	upstream, upstreamSide := net.Pipe()
+	defer clientSide.Close()
+	defer upstreamSide.Close()
+
+	done := make(chan struct{})
+	go func() { ps.tunnel(client, upstream); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("idle tunnel was not closed")
+	}
+	if _, err := clientSide.Write([]byte("x")); err == nil {
+		t.Fatal("client side should have been closed")
 	}
 }
 
