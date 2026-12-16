@@ -23,12 +23,14 @@ pool:
   max_ips: 5          # 同时持有的代理 IP 上限:有请求时一次提取补满到这里,没流量不补
   expire_margin: 30s # 距 deadline 不足此值不再分配给新请求
 
-checker:
-  enabled: false     # 拨测只计入统计,不会剔除 IP(程序不做失败剔除)
-  interval: 30s
-  timeout: 8s
-  url: https://www.baidu.com
-  concurrency: 8
+# 可选拨测(默认关闭):开启后定时经每个代理 GET 一次 url,结果只计入 /pool 的统计,不会剔除 IP。
+# 需要时加上:
+# checker:
+#   enabled: true
+#   interval: 30s
+#   timeout: 8s
+#   url: https://www.baidu.com
+#   concurrency: 8
 
 # 监听端口写死在代码里,无需配置:正向代理 4321,管理/状态接口 4322
 # IP 池只在内存里维护,不落盘,没有数据库相关配置
