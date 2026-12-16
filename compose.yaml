@@ -2,7 +2,7 @@
 services:
   qingguo-proxy:
     build: .
-    image: qingguo-proxy:20261215T1
+    image: qingguo-proxy:20261216T1
     container_name: qingguo-proxy
     restart: unless-stopped
     ports:
